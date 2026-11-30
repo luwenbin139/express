@@ -5,7 +5,7 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "test": "node test/image-upload-helpers.test.js && node --test test/image-model-catalog.test.js test/english-workspace.test.js test/english-prompts.test.js test/english-refinement.test.js test/english-refinement-api.test.js",
+    "test": "node test/image-upload-helpers.test.js && node --test test/image-model-catalog.test.js test/image-upstream-resilience.test.js test/english-workspace.test.js test/english-prompts.test.js test/english-refinement.test.js test/english-refinement-api.test.js",
     "frontend:install": "npm install --prefix frontend",
     "frontend:build": "npm run build --prefix frontend"
   },
@@ -18,7 +18,8 @@
     "morgan": "1.11.0",
     "multer": "1.4.5-lts.2",
     "mysql2": "2.3.3",
-    "sequelize": "6.37.8"
+    "sequelize": "6.37.8",
+    "sharp": "^0.34.5"
   },
   "engines": {
     "node": ">=20.19.0"

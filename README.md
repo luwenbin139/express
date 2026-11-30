@@ -43,7 +43,7 @@ npm run frontend:build
 | 环境变量 | 说明 | 默认值 |
 | --- | --- | --- |
 | `OPENAI_API_KEY` | 图片服务 API 密钥，必填 | 无 |
-| `OPENAI_BASE_URL` | 兼容 OpenAI Images API 的服务地址 | `https://vibe.soyoung.com` |
+| `OPENAI_BASE_URL` | 兼容 OpenAI Images API 的服务地址 | `https://wasai.soyoung.com` |
 | `OPENAI_BACKUP_API_KEY` | 备用图片服务 API 密钥；`OPENAI_PROVIDER=backup` 时使用 | 无 |
 | `OPENAI_BACKUP_BASE_URL` | 备用兼容 OpenAI Images API 的服务地址；未设置时使用 wasai | `https://wasai.soyoung.com` |
 | `OPENAI_PROVIDER` | 当前使用的图片服务，填 `primary` 或 `backup` | `primary` |

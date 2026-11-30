@@ -632,6 +632,32 @@ test("resolveImageProvider always uses the configured OpenAI-compatible provider
   }
 });
 
+test("resolveImageProvider defaults both primary and backup base URLs to wasai", () => {
+  const original = {
+    OPENAI_PROVIDER: process.env.OPENAI_PROVIDER,
+    OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+    OPENAI_BASE_URL: process.env.OPENAI_BASE_URL,
+    OPENAI_BACKUP_API_KEY: process.env.OPENAI_BACKUP_API_KEY,
+    OPENAI_BACKUP_BASE_URL: process.env.OPENAI_BACKUP_BASE_URL,
+  };
+  delete process.env.OPENAI_BASE_URL;
+  delete process.env.OPENAI_BACKUP_BASE_URL;
+  process.env.OPENAI_API_KEY = "primary-key";
+  process.env.OPENAI_BACKUP_API_KEY = "backup-key";
+
+  try {
+    process.env.OPENAI_PROVIDER = "primary";
+    assert.strictEqual(resolveImageProvider().baseUrl, "https://wasai.soyoung.com");
+    process.env.OPENAI_PROVIDER = "backup";
+    assert.strictEqual(resolveImageProvider().baseUrl, "https://wasai.soyoung.com");
+  } finally {
+    for (const [name, value] of Object.entries(original)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
 test("resolveImageProvider selects the configured backup provider", () => {
   const original = {
     OPENAI_PROVIDER: process.env.OPENAI_PROVIDER,

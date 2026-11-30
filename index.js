@@ -6,6 +6,7 @@ const express = require("express");
 const multer = require("multer");
 const cors = require("cors");
 const morgan = require("morgan");
+const { compressReferenceImages } = require("./image-reference-compressor");
 
 const logger = morgan("tiny");
 const DEFAULT_IMAGE_MODEL = "gpt-image-2.6-flare";
@@ -26,6 +27,10 @@ const IMAGE_PARTIAL_COUNT = 1;
 const IMAGE_REQUEST_TIMEOUT_MS = 12 * 60 * 1000;
 // 当前兼容层的图片编辑接口在 stream=true 时可能一直不返回响应；编辑请求走非流式上游并设置更短的失败边界。
 const IMAGE_EDIT_REQUEST_TIMEOUT_MS = 3 * 60 * 1000;
+// 上游网关（Tengine）约 37s 硬超时；504/502 时自动串行重试，但任意时刻只允许 1 个上游图片请求在飞。
+const IMAGE_UPSTREAM_MAX_ATTEMPTS = Math.max(1, Number(process.env.IMAGE_UPSTREAM_MAX_ATTEMPTS) || 6);
+const IMAGE_UPSTREAM_RETRY_BASE_MS = Math.max(0, Number(process.env.IMAGE_UPSTREAM_RETRY_BASE_MS) || 1500);
+const IMAGE_UPSTREAM_SINGLE_FLIGHT = process.env.IMAGE_UPSTREAM_SINGLE_FLIGHT !== "0";
 const DEFAULT_IMAGE_SIZE = "auto";
 const allowedUploadMimeTypes = new Set(["image/png", "image/jpeg", "image/webp"]);
 const imageDataUrlPattern = /^data:(image\/(png|jpe?g|webp));base64,([A-Za-z0-9+/=]+)$/i;
@@ -87,6 +92,9 @@ async function validateImageModelRequest(request) {
   }
 }
 
+// Default upstream for both providers when the corresponding *_BASE_URL env var is unset.
+const DEFAULT_IMAGE_PROVIDER_BASE_URL = "https://wasai.soyoung.com";
+
 function resolveImageProvider() {
   const providerId = String(process.env.OPENAI_PROVIDER || "primary").trim().toLowerCase() === "backup"
     ? "backup"
@@ -95,7 +103,7 @@ function resolveImageProvider() {
   if (providerId === "backup") {
     return {
       id: "backup",
-      baseUrl: (process.env.OPENAI_BACKUP_BASE_URL || "https://wasai.soyoung.com").replace(/\/+$/, ""),
+      baseUrl: (process.env.OPENAI_BACKUP_BASE_URL || DEFAULT_IMAGE_PROVIDER_BASE_URL).replace(/\/+$/, ""),
       apiKey: process.env.OPENAI_BACKUP_API_KEY || "",
       missingKeyEnv: "OPENAI_BACKUP_API_KEY",
     };
@@ -103,7 +111,7 @@ function resolveImageProvider() {
 
   return {
     id: "primary",
-    baseUrl: (process.env.OPENAI_BASE_URL || "https://vibe.soyoung.com").replace(/\/+$/, ""),
+    baseUrl: (process.env.OPENAI_BASE_URL || DEFAULT_IMAGE_PROVIDER_BASE_URL).replace(/\/+$/, ""),
     apiKey: process.env.OPENAI_API_KEY || "",
     missingKeyEnv: "OPENAI_API_KEY",
   };
@@ -1137,15 +1145,13 @@ async function readUpstreamResponseText(upstreamResponse) {
   }
 }
 
-async function streamImagesApi(request, res, metrics) {
+async function attemptImagesApiOnce(request, res, metrics, controller, timedOutRef) {
   const url = new URL(`${request.provider.baseUrl}${request.endpoint}`);
-  const controller = new AbortController();
   const context = createImagesStreamContext(request, res, metrics);
-  let timedOut = false;
   let clientClosed = false;
   const requestTimeoutMs = request.operation === "edit" ? IMAGE_EDIT_REQUEST_TIMEOUT_MS : IMAGE_REQUEST_TIMEOUT_MS;
   const timeout = setTimeout(() => {
-    timedOut = true;
+    timedOutRef.value = true;
     controller.abort();
   }, requestTimeoutMs);
   const closeUpstream = () => {
@@ -1244,6 +1250,7 @@ async function streamImagesApi(request, res, metrics) {
 
     const operationLabel = request.operation === "edit" ? "图片编辑" : "图片生成";
     const causeCode = error && error.cause && typeof error.cause.code === "string" ? error.cause.code : "";
+    const timedOut = timedOutRef.value;
     const message = timedOut
       ? `${operationLabel}请求超时（超过 ${Math.round(requestTimeoutMs / 60000)} 分钟），请稍后重试`
       : causeCode
@@ -1265,6 +1272,104 @@ async function streamImagesApi(request, res, metrics) {
   } finally {
     clearTimeout(timeout);
     res.off("close", closeUpstream);
+  }
+}
+
+/**
+ * 单并发闸门：任意时刻只允许 1 个上游图片请求在飞。第二个请求排队等待，
+ * 绝不并行发出（每个上游请求都可能已生成并计费，并行重试只会浪费钱且互相拖慢）。
+ */
+const imageUpstreamQueue = [];
+let imageUpstreamInFlight = null;
+
+function withImageUpstreamSlot(task) {
+  if (!IMAGE_UPSTREAM_SINGLE_FLIGHT) return task();
+  return new Promise((resolve, reject) => {
+    const run = () => {
+      imageUpstreamInFlight = task()
+        .then(resolve, reject)
+        .finally(() => {
+          imageUpstreamInFlight = null;
+          const next = imageUpstreamQueue.shift();
+          if (next) next();
+        });
+    };
+    if (imageUpstreamInFlight) imageUpstreamQueue.push(run);
+    else run();
+  });
+}
+
+function getImageUpstreamQueueDepth() {
+  return imageUpstreamQueue.length + (imageUpstreamInFlight ? 1 : 0);
+}
+
+function isRetryableUpstreamStatus(status) {
+  return status === 504 || status === 502 || status === 503;
+}
+
+function isRetryableUpstreamResult(result) {
+  if (!result) return false;
+  if (result.outcome === "timeout") return true;
+  if (result.outcome === "upstream_error" && isRetryableUpstreamStatus(Number(result.upstreamHttpStatus))) return true;
+  if (result.outcome === "upstream_error" && result.errorStage === "upstream_request") return true;
+  return false;
+}
+
+async function streamImagesApi(request, res, metrics) {
+  // 1) 参考图压缩（只压参考图，不压蒙版）
+  if (request.operation === "edit" && Array.isArray(request.referenceImages) && request.referenceImages.length) {
+    const before = request.referenceImages.reduce((t, i) => t + (i.size || i.buffer?.length || 0), 0);
+    try {
+      const compressed = await compressReferenceImages(request.referenceImages);
+      const after = compressed.reduce((t, i) => t + (i.size || i.buffer?.length || 0), 0);
+      if (after < before) {
+        request.referenceImages = compressed;
+        request.totalImageBytes = after;
+        metrics.referenceCompress = { before, after, ratio: before ? Number((after / before).toFixed(3)) : null };
+        sendSseEventIfWritable(res, "status", {
+          message: `参考图已压缩 ${(before / 1024).toFixed(0)}KB → ${(after / 1024).toFixed(0)}KB`,
+          ...getStreamImageMetadata(createImagesStreamContext(request, res, metrics)),
+        });
+      }
+    } catch (error) {
+      metrics.referenceCompress = { before, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  // 2) 单并发 + 串行重试
+  const startedAt = Date.now();
+  const controller = new AbortController();
+  const timedOutRef = { value: false };
+  const onClientClose = () => controller.abort();
+  res.once("close", onClientClose);
+
+  try {
+    return await withImageUpstreamSlot(async () => {
+      let lastResult = null;
+      for (let attempt = 1; attempt <= IMAGE_UPSTREAM_MAX_ATTEMPTS; attempt++) {
+        metrics.upstreamAttempt = attempt;
+        if (res.writableEnded || controller.signal.aborted) {
+          return { outcome: "cancelled", httpStatus: 499, errorStage: "client_disconnect" };
+        }
+        if (attempt > 1) {
+          sendSseEventIfWritable(res, "status", {
+            message: `上游超时/瞬断，正在重试（第 ${attempt}/${IMAGE_UPSTREAM_MAX_ATTEMPTS} 次）...`,
+            ...getStreamImageMetadata(createImagesStreamContext(request, res, metrics)),
+          });
+        }
+        timedOutRef.value = false;
+        const result = await attemptImagesApiOnce(request, res, metrics, controller, timedOutRef);
+        lastResult = result;
+        if (!isRetryableUpstreamResult(result) || res.writableEnded || controller.signal.aborted) return result;
+        if (attempt < IMAGE_UPSTREAM_MAX_ATTEMPTS) {
+          await new Promise(r => setTimeout(r, Math.min(IMAGE_UPSTREAM_RETRY_BASE_MS * attempt, 8000)));
+        }
+      }
+      return lastResult;
+    });
+  } finally {
+    res.off("close", onClientClose);
+    metrics.upstreamTotalMs = Date.now() - startedAt;
   }
 }
 
@@ -1416,6 +1521,10 @@ module.exports = {
   getBadUpstreamImageError,
   getMaxUploadImages,
   getImageModelCatalog,
+  isRetryableUpstreamStatus,
+  isRetryableUpstreamResult,
+  getImageUpstreamQueueDepth,
+  IMAGE_UPSTREAM_MAX_ATTEMPTS,
   validateImageModelRequest,
   isAllowedImageSize,
   MAX_UPLOAD_IMAGES,

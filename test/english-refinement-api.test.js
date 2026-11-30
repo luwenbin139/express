@@ -13,9 +13,9 @@ function png(width, height) {
   return bytes;
 }
 async function base() { if (!server.listening) await new Promise(resolve => server.once('listening', resolve)); return `http://127.0.0.1:${server.address().port}`; }
-function form(maskSize = [32, 32]) {
+function form(maskSize = [32, 32], model = 'gpt-image-2.6-sunburst') {
   const data = new FormData();
-  data.append('prompt', '只修正手与桶把'); data.append('model', 'gpt-image-2.6-sunburst'); data.append('size', 'auto');
+  data.append('prompt', '只修正手与桶把'); data.append('model', model); data.append('size', 'auto');
   data.append('images', new Blob([png(32, 32)], { type: 'image/png' }), 'base.png');
   if (maskSize) data.append('mask', new Blob([png(...maskSize)], { type: 'image/png' }), 'mask.png');
   return data;
@@ -48,3 +48,31 @@ test('regional refinement requires a mask matching the first PNG and never falls
     assert.match((await response.json()).message, /蒙版|尺寸/);
   }
 });
+
+for (const scenario of [
+  { status: 404, error: { message: 'Api not found.', type: 'bad_response_status_code' }, expected: /网关.*编辑接口/ },
+  { status: 502, error: { message: 'Your token-plan 1-month quota has been exhausted.', type: 'invalid_request_error', code: 'insufficient_quota' }, expected: /额度.*用完/ },
+]) {
+  test(`Wan refinement preserves the chosen model and alpha mask when upstream rejects with ${scenario.status}`, async () => {
+    const calls = [];
+    global.fetch = async (url, options) => {
+      if (String(url).endsWith('/v1/models')) return new Response(JSON.stringify({ data: [{ id: 'wan2.7-image', supported_endpoint_types: ['image-generation', 'openai'] }] }), { headers: { 'content-type': 'application/json' } });
+      calls.push({ url: String(url), body: options.body });
+      return new Response(JSON.stringify({ error: scenario.error }), { status: scenario.status, headers: { 'content-type': 'application/json' } });
+    };
+    try {
+      const response = await realFetch(`${await base()}/api/english/refine-image-stream`, { method: 'POST', body: form([32, 32], 'wan2.7-image') });
+      assert.equal(response.status, 200);
+      const events = (await response.text()).split(/\r?\n\r?\n/).filter(block => block.startsWith('event: error')).map(block => JSON.parse(block.split('data: ')[1]));
+      assert.equal(events.length, 1);
+      assert.match(events[0].message, scenario.expected);
+      assert.equal(events[0].model, 'wan2.7-image');
+      assert.equal(events[0].retryable, false);
+      assert.equal(calls.length, 1, 'configuration and quota failures must not be retried or fall back');
+      assert.ok(calls[0].url.endsWith('/v1/images/edits'));
+      assert.equal(calls[0].body.get('model'), 'wan2.7-image');
+      assert.equal(calls[0].body.getAll('image[]').length, 1);
+      assert.deepEqual(Buffer.from(await calls[0].body.get('mask').arrayBuffer()), png(32, 32));
+    } finally { global.fetch = realFetch; }
+  });
+}

@@ -5,9 +5,12 @@ import App from './App';
 import './styles.css';
 
 const EnglishStudio = lazy(() => import('./EnglishStudio'));
+const ImageEditor = lazy(() => import('./ImageEditor'));
 
 function Page() {
-  return useLocation().pathname === '/english' ? <Suspense fallback={<p>正在加载英语工作台…</p>}><EnglishStudio /></Suspense> : <App />;
+  const path = useLocation().pathname.replace(/\/+$/, '');
+  if (path === '/editor') return <Suspense fallback={<p>正在加载图片编辑器…</p>}><ImageEditor /></Suspense>;
+  return path === '/english' ? <Suspense fallback={<p>正在加载英语工作台…</p>}><EnglishStudio /></Suspense> : <App />;
 }
 
 createRoot(document.getElementById('root')!).render(

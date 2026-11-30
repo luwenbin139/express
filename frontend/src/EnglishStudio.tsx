@@ -1,3 +1,4 @@
+import AppNavigation from './AppNavigation';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
 import sceneTemplate from './english-scene-prompt.txt?raw';
@@ -184,7 +185,7 @@ export default function EnglishStudio() {
 
   const info = sections.find(item => item.id === section)!;
   return <main className="english-app">
-    <header className="eng-topbar"><a className="eng-brand" href="/generator"><span className="eng-brand-mark">✳</span><span>AI Image Studio <small>/ 英语工作台</small></span></a><a className="eng-back" href="/generator">返回原工作台 <span>↗</span></a></header>
+    <header className="eng-topbar"><a className="eng-brand" href="/generator"><span className="eng-brand-mark">✳</span><span>AI Image Studio <small>/ 英语工作台</small></span></a><AppNavigation /></header>
     <div className="eng-intro"><div><p className="eng-eyebrow">ENGLISH IMAGE WORKSPACE <span> / 01—03</span></p><h1>让教材画面<span>活起来。</span></h1><p>从角色到场景，为每一帧准备一致、细致的视觉素材。</p></div><div className="eng-intro-note"><span>CREATIVE WORKFLOW</span><strong>角色一致 · 场景还原 · 细节可控</strong></div></div>
     <div className="eng-layout">
       <aside className="eng-sidebar" aria-label="工作流程"><p className="eng-side-label">选择创作任务</p>{sections.map(item => <button key={item.id} type="button" disabled={Boolean(busy)} onClick={() => setTab(item.id)} className={`eng-side-item ${section === item.id ? 'active' : ''}`} aria-pressed={section === item.id}><span className="eng-side-number">{item.number}</span><span><strong>{item.title}</strong><small>{item.subtitle}</small></span><span className="eng-arrow">↗</span></button>)}<div className="eng-side-tip"><span>✳</span><p><strong>每张图都值得细看</strong><br />生成后请对照教材检查人物、道具和场景细节。</p></div></aside>

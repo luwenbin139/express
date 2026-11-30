@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
-import { editCanvasGeometry, isValidQuad, landmarkReport, rectangleQuad, validateProject } from './english-refinement.mjs';
+import { editCanvasGeometry, modelResultCrop, isValidQuad, landmarkReport, rectangleQuad, validateProject } from './english-refinement.mjs';
 import { canvas, context, downloadBlob, fileData, loadDraft, loadImage, maskBounds, newProject, normalizedImage, pngBlob, readImageStream, regionalLayer, renderProject, saveDraft, upstreamMask } from './english-refinement-canvas';
 import type { Layer, Point, Project } from './english-refinement-canvas';
 import './english-refinement.css';
@@ -170,9 +170,9 @@ export default function EnglishRefinement({ result, original, references, model,
     try{
       const response=await fetch('/api/english/refine-image-stream',{method:'POST',body:data,signal:controller.signal});
       const image=await loadImage(await readImageStream(response,setMessage,controller.signal));if(controller.signal.aborted)return;
-      if(image.width!==geometry.width||image.height!==geometry.height)throw new Error('模型未按请求返回指定尺寸，未合成当前工程，请重试或导入同尺寸修订图。');
+      const crop=modelResultCrop(geometry,image.naturalWidth,image.naturalHeight);
       if(current.current!==sourceProject)throw new Error('请求期间工程已变化，未覆盖当前工程');
-      const full=canvas(project.width,project.height);context(full).drawImage(image,geometry.x,geometry.y,geometry.contentWidth,geometry.contentHeight,0,0,project.width,project.height);addLayer(regionalLayer(full,selection,`AI修正 ${project.layers.length}`,true),'局部AI修正');resetSelection();setMessage('局部结果已合成；选区外由本地合成保留，请检查选区内细节。');
+      const full=canvas(project.width,project.height);context(full).drawImage(image,crop.x,crop.y,crop.width,crop.height,0,0,project.width,project.height);addLayer(regionalLayer(full,selection,`AI修正 ${project.layers.length}`,true),'局部AI修正');resetSelection();setMessage('局部结果已合成；选区外由本地合成保留，请检查选区内细节。');
     }catch(reason){if(controller.signal.aborted)setMessage('已取消精修，原工程已保留。');else throw reason;}finally{abort.current=null;}
   });
 

@@ -488,6 +488,39 @@ test("HTTP 429 becomes a readable retryable rate-limit error", () => {
   );
 });
 
+test("quota exhaustion is not reported as a temporary rate limit", () => {
+  const detail = "Your token-plan 1-month quota has been exhausted. The quota will reset at 12-17 16:00:00 UTC.";
+  for (const status of [429, 402, 502]) {
+    const result = getBadUpstreamImageError(status, "application/json", JSON.stringify({
+      error: { message: detail, type: "invalid_request_error", code: "insufficient_quota" },
+    }));
+    assert.match(result.message, /额度.*用完/);
+    assert.doesNotMatch(result.message, /暂时限流|每分钟/);
+    assert.strictEqual(result.detail, detail);
+    assert.strictEqual(result.errorCode, "insufficient_quota");
+    assert.strictEqual(result.retryable, false);
+  }
+});
+
+test("Wan edit route failures explain the gateway capability required without changing models", () => {
+  const result = getBadUpstreamImageError(404, "application/json", JSON.stringify({
+    error: { message: "Api not found.", type: "bad_response_status_code" },
+  }), { model: "wan2.7-image", operation: "edit", endpoint: "/v1/images/edits" });
+  assert.match(result.message, /wan2\.7-image/);
+  assert.match(result.message, /网关.*编辑接口/);
+  assert.strictEqual(result.detail, "Api not found.");
+  assert.strictEqual(result.errorCode, "bad_response_status_code");
+  assert.strictEqual(result.retryable, false);
+});
+
+test("an unrelated 404 keeps the original upstream error", () => {
+  const result = getBadUpstreamImageError(404, "application/json", JSON.stringify({
+    error: { message: "reference image not found", type: "invalid_request_error" },
+  }), { model: "wan2.7-image", operation: "edit" });
+  assert.strictEqual(result.message, "图片服务返回异常：HTTP 404 application/json");
+  assert.strictEqual(result.detail, "reference image not found");
+});
+
 test("other upstream failures keep a generic headline and parsed detail", () => {
   assert.deepStrictEqual(
     getBadUpstreamImageError(

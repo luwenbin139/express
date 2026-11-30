@@ -299,9 +299,10 @@ app.use(logger);
 app.use(initializeImageRequest);
 app.use(express.urlencoded({ extended: false }));
 app.use(express.json({ limit: JSON_BODY_LIMIT }));
+app.use("/api/editor/models", require("./editor-models").createEditorModelRouter());
 app.use(express.static(path.join(__dirname, "build")));
 
-app.get(["/", "/generator", "/tools", "/english"], async (req, res) => {
+app.get(["/", "/generator", "/tools", "/english", "/editor"], async (req, res) => {
   res.sendFile(path.join(__dirname, "build/index.html"));
 });
 
@@ -890,7 +891,7 @@ function sendImagesStreamError(context, message, options = {}) {
     message,
     ...(options.detail ? { detail: options.detail } : {}),
     ...(options.errorCode ? { errorCode: options.errorCode } : {}),
-    ...(options.retryable ? { retryable: true } : {}),
+    ...(typeof options.retryable === "boolean" ? { retryable: options.retryable } : {}),
     ...getStreamImageMetadata(context),
   });
   markStreamCompleted(context);
@@ -996,10 +997,10 @@ function parseUpstreamImageError(body) {
 
     return {
       code:
-        isPlainObject(error) && typeof error.type === "string"
-          ? error.type
-          : isPlainObject(error) && typeof error.code === "string"
-            ? error.code
+        isPlainObject(error) && typeof error.code === "string" && error.code.trim()
+          ? error.code.trim()
+          : isPlainObject(error) && typeof error.type === "string"
+            ? error.type.trim()
             : "",
       message: isPlainObject(error) && typeof error.message === "string" ? error.message.trim() : "",
     };
@@ -1008,8 +1009,28 @@ function parseUpstreamImageError(body) {
   }
 }
 
-function getBadUpstreamImageError(statusCode, contentType, body) {
+function getBadUpstreamImageError(statusCode, contentType, body, request = {}) {
   const parsed = parseUpstreamImageError(body);
+
+  if (["insufficient_quota", "quota_exceeded", "billing_hard_limit_reached"].includes(parsed.code)
+    || /token-plan\b.*\bquota\b.*\bexhausted\b/i.test(parsed.message)) {
+    return {
+      message: "上游图片服务的可用额度已用完，请补充额度或等待额度重置后重试。",
+      detail: parsed.message,
+      errorCode: parsed.code || "insufficient_quota",
+      retryable: false,
+    };
+  }
+
+  if (statusCode === 404 && request.operation === "edit" && /^wan2\.7-image(?:-pro)?$/.test(request.model || "")
+    && /^api not found\.?$/i.test(parsed.message)) {
+    return {
+      message: `当前图片网关无法调用 ${request.model} 的编辑接口，请在网关配置该模型的参考图与局部编辑支持后重试。`,
+      detail: parsed.message,
+      errorCode: parsed.code || "image_edit_route_unavailable",
+      retryable: false,
+    };
+  }
 
   if (statusCode === 429 || parsed.code === "rate_limit_exceeded") {
     const isRequestsPerMinuteLimit = /requests-per-minute/i.test(parsed.message);
@@ -1195,13 +1216,14 @@ async function attemptImagesApiOnce(request, res, metrics, controller, timedOutR
 
     if (!upstreamResponse.ok) {
       const body = (await readUpstreamResponseText(upstreamResponse)).slice(0, 500);
-      const upstreamError = getBadUpstreamImageError(upstreamResponse.status, contentType, body);
+      const upstreamError = getBadUpstreamImageError(upstreamResponse.status, contentType, body, request);
       sendImagesStreamError(context, upstreamError.message, upstreamError);
       return {
         outcome: "upstream_error",
         httpStatus: 502,
         upstreamHttpStatus: upstreamResponse.status,
         errorStage: "upstream_http",
+        ...(typeof upstreamError.retryable === "boolean" ? { retryable: upstreamError.retryable } : {}),
       };
     }
 
@@ -1308,7 +1330,7 @@ function isRetryableUpstreamStatus(status) {
 }
 
 function isRetryableUpstreamResult(result) {
-  if (!result) return false;
+  if (!result || result.retryable === false) return false;
   if (result.outcome === "timeout") return true;
   if (result.outcome === "upstream_error" && isRetryableUpstreamStatus(Number(result.upstreamHttpStatus))) return true;
   if (result.outcome === "upstream_error" && result.errorStage === "upstream_request") return true;

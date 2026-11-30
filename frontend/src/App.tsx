@@ -1,3 +1,4 @@
+import AppNavigation from "./AppNavigation";
 import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, ClipboardEvent, CSSProperties, FormEvent, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
@@ -2043,14 +2044,7 @@ export default function App() {
           <span className="app-brand-mark" aria-hidden="true" />
           <strong>AI Image Studio</strong>
         </NavLink>
-        <nav className="app-nav" aria-label="主导航">
-          <NavLink className={({ isActive }) => `app-nav-link ${isActive || location.pathname === "/" ? "is-active" : ""}`} to="/generator">
-            图片生成
-          </NavLink>
-          <NavLink className={({ isActive }) => `app-nav-link ${isActive ? "is-active" : ""}`} to="/tools">
-            图片工具
-          </NavLink>
-        </nav>
+        <AppNavigation />
       </header>
       <div className="workspace">
         <div className="left-stack">

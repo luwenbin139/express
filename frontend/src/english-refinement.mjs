@@ -28,6 +28,15 @@ export function editCanvasGeometry(width, height) {
   return {width:targetWidth,height:targetHeight,x:(targetWidth-contentWidth)/2,y:(targetHeight-contentHeight)/2,contentWidth,contentHeight};
 }
 
+export function modelResultCrop(geometry, width, height) {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1) throw new Error('模型返回的图片尺寸无效');
+  // A provider may choose a different output resolution. Preserve the padded
+  // frame's normalized coordinates before mapping its content back to the document.
+  const scaleX = width / geometry.width, scaleY = height / geometry.height;
+  return { x: geometry.x * scaleX, y: geometry.y * scaleY,
+    width: geometry.contentWidth * scaleX, height: geometry.contentHeight * scaleY };
+}
+
 export function isValidQuad(quad) {
   if (!Array.isArray(quad) || quad.length !== 4 || quad.some(p => !p || !Number.isFinite(p.x) || !Number.isFinite(p.y))) return false;
   const crosses = quad.map((a, i) => {

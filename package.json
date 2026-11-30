@@ -5,9 +5,10 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "test": "node test/image-upload-helpers.test.js && node --test test/image-model-catalog.test.js test/image-upstream-resilience.test.js test/english-workspace.test.js test/english-prompts.test.js test/english-refinement.test.js test/english-refinement-api.test.js",
+    "test": "node test/image-upload-helpers.test.js && node --test test/image-model-catalog.test.js test/image-upstream-resilience.test.js test/english-workspace.test.js test/english-prompts.test.js test/english-refinement.test.js test/english-refinement-api.test.js && node --test test/image-editor.test.js test/editor-models.test.js",
     "frontend:install": "npm install --prefix frontend",
-    "frontend:build": "npm run build --prefix frontend"
+    "frontend:build": "npm run build --prefix frontend",
+    "editor:models": "node scripts/prepare-editor-models.js"
   },
   "author": "",
   "license": "Apache-2.0",

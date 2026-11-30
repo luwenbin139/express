@@ -9,3 +9,6 @@ tmp/
 
 # Generated images and QA artifacts
 output/
+
+# Downloaded open-source editor models
+.cache/editor-models/

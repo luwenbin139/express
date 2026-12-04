@@ -325,7 +325,7 @@ test("generation payload targets the selected image model directly with streamin
   assert.strictEqual(Object.hasOwn(payload, "input"), false);
 });
 
-test("edit form uses repeated image[] files without upstream streaming", () => {
+test("edit form uses repeated image[] files with upstream streaming", () => {
   const first = createReferenceImage(8, "image/png");
   const second = createReferenceImage(12, "image/webp");
   const form = createImageEditFormData("edit", "1024x1024", [first, second], "gpt-image-2.6-sunburst");
@@ -335,8 +335,8 @@ test("edit form uses repeated image[] files without upstream streaming", () => {
   assert.strictEqual(form.get("model"), "gpt-image-2.6-sunburst");
   assert.strictEqual(form.get("prompt"), "edit");
   assert.strictEqual(form.get("size"), "1024x1024");
-  assert.strictEqual(form.get("stream"), "false");
-  assert.strictEqual(form.has("partial_images"), false);
+  assert.strictEqual(form.get("stream"), "true");
+  assert.strictEqual(form.get("partial_images"), "1");
   assert.strictEqual(form.has("mode"), false);
   assert.strictEqual(imageEntries.length, 2);
   assert.deepStrictEqual(imageEntries.map(([, file]) => file.name), ["reference-1.png", "reference-2.webp"]);

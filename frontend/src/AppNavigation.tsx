@@ -5,6 +5,7 @@ const pages = [
   ['/tools', '图片工具'],
   ['/editor', '图片编辑'],
   ['/english', '英语工作台'],
+  ['/video', 'MiniMax 视频'],
 ] as const;
 
 export default function AppNavigation() {

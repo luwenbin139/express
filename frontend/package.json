@@ -7,7 +7,8 @@
     "dev": "vite --host 0.0.0.0",
     "typecheck:refinement": "tsc -p tsconfig.refinement.json",
     "build": "vite build --outDir ../build --emptyOutDir",
-    "typecheck:editor": "tsc -p tsconfig.editor.json"
+    "typecheck:editor": "tsc -p tsconfig.editor.json",
+    "typecheck:video": "tsc -p tsconfig.video.json"
   },
   "dependencies": {
     "fabric": "7.4.0",

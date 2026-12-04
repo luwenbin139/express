@@ -25,7 +25,7 @@ const MAX_MULTIPART_BOUNDARY_OVERHEAD_BYTES = 512;
 const JSON_BODY_LIMIT = "60mb";
 const IMAGE_PARTIAL_COUNT = 1;
 const IMAGE_REQUEST_TIMEOUT_MS = 12 * 60 * 1000;
-// 当前兼容层的图片编辑接口在 stream=true 时可能一直不返回响应；编辑请求走非流式上游并设置更短的失败边界。
+// 图片编辑使用上游 SSE，允许只有完成事件、没有阶段性预览；保留独立的请求超时。
 const IMAGE_EDIT_REQUEST_TIMEOUT_MS = 3 * 60 * 1000;
 // 上游网关（Tengine）约 37s 硬超时；504/502 时自动串行重试，但任意时刻只允许 1 个上游图片请求在飞。
 const IMAGE_UPSTREAM_MAX_ATTEMPTS = Math.max(1, Number(process.env.IMAGE_UPSTREAM_MAX_ATTEMPTS) || 6);
@@ -300,9 +300,10 @@ app.use(initializeImageRequest);
 app.use(express.urlencoded({ extended: false }));
 app.use(express.json({ limit: JSON_BODY_LIMIT }));
 app.use("/api/editor/models", require("./editor-models").createEditorModelRouter());
+app.use("/api/video", require("./minimax-video").createMiniMaxVideoRouter({ resolveProvider: resolveImageProvider }));
 app.use(express.static(path.join(__dirname, "build")));
 
-app.get(["/", "/generator", "/tools", "/english", "/editor"], async (req, res) => {
+app.get(["/", "/generator", "/tools", "/english", "/editor", "/video"], async (req, res) => {
   res.sendFile(path.join(__dirname, "build/index.html"));
 });
 
@@ -675,7 +676,7 @@ function getImageFileExtension(mimetype) {
   return "png";
 }
 
-function createImageEditFormData(prompt, size, images, model = imageModel, stream = false, mask = null) {
+function createImageEditFormData(prompt, size, images, model = imageModel, stream = true, mask = null) {
   const formData = new FormData();
   formData.append("model", model);
   formData.append("prompt", prompt);
@@ -1194,7 +1195,7 @@ async function attemptImagesApiOnce(request, res, metrics, controller, timedOutR
     let body;
 
     if (request.operation === "edit") {
-      body = createImageEditFormData(request.prompt, request.size, request.referenceImages, request.model, false, request.mask);
+      body = createImageEditFormData(request.prompt, request.size, request.referenceImages, request.model, true, request.mask);
     } else {
       body = JSON.stringify(createImageGenerationPayload(request.prompt, request.size, request.model));
       headers["Content-Type"] = "application/json";

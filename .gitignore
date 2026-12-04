@@ -12,3 +12,6 @@ output/
 
 # Downloaded open-source editor models
 .cache/editor-models/
+
+# Local video task metadata
+.cache/video-tasks/

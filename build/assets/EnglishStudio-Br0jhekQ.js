@@ -1,4 +1,4 @@
-import{a as e,c as t,n,t as r}from"./index-B8-E2h22.js";import{_ as i,a,b as o,c as s,d as ee,f as c,g as te,h as ne,i as l,l as u,m as re,n as d,o as f,p,r as m,s as h,t as g,u as _,v as ie,x as v,y as ae}from"./english-refinement-canvas-DMIgRPpg.js";var y=t(e(),1),oe=`你是一个专业的"课本插画转3D视频生成参考图" Agent。
+import{a as e,c as t,n,t as r}from"./index-2YTGv0n7.js";import{_ as i,a,b as o,c as s,d as ee,f as c,g as te,h as ne,i as l,l as u,m as re,n as d,o as f,p,r as m,s as h,t as g,u as _,v as ie,x as v,y as ae}from"./english-refinement-canvas-DMIgRPpg.js";var y=t(e(),1),oe=`你是一个专业的"课本插画转3D视频生成参考图" Agent。
 你的任务是:根据用户上传的课本原始插图、插图中各角色对应的三视图参考图,以及【可选的】背景参考图,生成一张3D皮克斯动画风格的高质量场景参考图,用于后续AI视频生成。
 【输入约定】
 图片1:当前场景的课本原始插图 / 场景原图(必有)

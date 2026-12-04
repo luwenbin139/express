@@ -6,12 +6,18 @@ const { compressReferenceImage, compressReferenceImages, getCompressorConfig } =
 
 const server = app.listen(0, '127.0.0.1');
 const realFetch = global.fetch;
-// 服务端提交前会查 /v1/models 校验模型；测试里让这条路径透传到真实上游，只劫持 /v1/images/*
+// 模型清单和图片接口都在本地模拟，测试不连接真实图片服务。
 function fakeImagesFetch(handler) {
   global.fetch = async (url, options) => {
     const pathname = new URL(url).pathname;
+    if (pathname === '/v1/models') {
+      return new Response(JSON.stringify({ data: [
+        { id: 'gpt-image-2.6-flare', supported_endpoint_types: ['image-generation'] },
+        { id: 'gpt-image-2.6-sunburst', supported_endpoint_types: ['image-generation'] },
+      ] }), { headers: { 'content-type': 'application/json' } });
+    }
     if (pathname.startsWith('/v1/images/')) return handler(url, options);
-    return realFetch(url, options);
+    throw new Error(`Unexpected upstream request in test: ${pathname}`);
   };
 }
 after(() => server.close());
@@ -124,6 +130,43 @@ const TINY_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAJUlEQVR4nG
 function sseImage(image = TINY_PNG_B64) {
   return `event: final_image\ndata: ${JSON.stringify({ image })}\n\nevent: done\ndata: {}\n\n`;
 }
+
+test('reference edits request upstream SSE and accept a final event without a preview', async () => {
+  let calls = 0, submittedForm, submittedPath;
+  fakeImagesFetch(async (url, options) => {
+    calls++;
+    submittedPath = new URL(url).pathname;
+    submittedForm = options.body;
+    const event = `event: image_edit.completed\ndata: ${JSON.stringify({ type: 'image_edit.completed', b64_json: TINY_PNG_B64 })}\n\n`;
+    const encoder = new TextEncoder();
+    const split = Math.floor(event.length / 2);
+    return new Response(new ReadableStream({ start(controller) {
+      controller.enqueue(encoder.encode(event.slice(0, split)));
+      controller.enqueue(encoder.encode(event.slice(split)));
+      controller.close();
+    } }), { headers: { 'content-type': 'text/event-stream' } });
+  });
+  try {
+    const form = new FormData();
+    form.append('prompt', 'Welcome the two cats');
+    form.append('model', 'gpt-image-2.6-flare');
+    form.append('size', '1536x1024');
+    form.append('images', new Blob([Buffer.from(TINY_PNG_B64, 'base64')], { type: 'image/png' }), 'character.png');
+    const response = await realFetch(`${await base()}/api/generate-image-stream`, { method: 'POST', body: form });
+    const text = await response.text();
+    assert.equal(response.status, 200);
+    assert.equal(calls, 1);
+    assert.equal(submittedPath, '/v1/images/edits');
+    assert.equal(submittedForm.get('stream'), 'true');
+    assert.equal(submittedForm.get('partial_images'), '1');
+    assert.equal(submittedForm.get('size'), '1536x1024');
+    assert.equal(submittedForm.getAll('image[]').length, 1);
+    assert.equal((text.match(/event: final_image/g) || []).length, 1);
+    assert.match(text, /event: done/);
+    assert.doesNotMatch(text, /event: error|event: partial_image/);
+    assert.match(text, new RegExp(TINY_PNG_B64.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  } finally { global.fetch = realFetch; }
+});
 
 test('a 504 then 200 is retried serially and the client sees one final image', async () => {
   let calls = 0, concurrent = 0, maxConcurrent = 0;

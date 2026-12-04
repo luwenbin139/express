@@ -1,0 +1,7 @@
+{
+  "extends": "./tsconfig.refinement.json",
+  "include": [
+    "src/MiniMaxVideo.tsx",
+    "src/AppNavigation.tsx"
+  ]
+}

@@ -88,7 +88,7 @@ npm run frontend:build
 - `POST /v1/images/generations`：无参考图时文生图。
 - `POST /v1/images/edits`：有参考图或基于最终图追加修改。
 - `gpt-image-2.6-flare`、`gpt-image-2.6-sunburst`，以及 `image[]` 多文件字段。
-- `/v1/images/generations` 使用上游流式响应并支持阶段性预览；`/v1/images/edits` 在当前兼容服务上使用非流式上游请求，完成后仍通过浏览器端 SSE 返回最终图片，避免 `stream=true` 长时间无响应。
+- `/v1/images/generations` 和 `/v1/images/edits` 均请求上游 SSE（`stream=true`、`partial_images=1`），并通过浏览器端 SSE 返回图片。阶段性预览是可选的，上游只返回完成事件也能正常处理；若上游返回普通 JSON，仍兼容解析最终图片。
 
 服务端不会在 Images API 不兼容时静默回退到其他接口，以免改变生成语义。更换兼容服务后应分别验证以上两个端点。
 
@@ -162,3 +162,17 @@ frontend/src/styles.css 页面样式
 test/                上传、尺寸、请求协议、流转换与限流测试
 build/               前端生产构建输出
 ```
+
+## MiniMax 视频工作台
+
+访问 `/video`，支持文字描述或单张参考图生成视频、模型选择、任务状态、成片预览及打开原视频下载。导航栏新增「MiniMax 视频」。沿用当前图片服务的服务端 Key 和网关配置，浏览器不会接触 Key。
+
+- 模型从当前 Key 的 `/v1/models` 动态读取，仅显示 `MiniMax-H3`、`MiniMax-H3-Highspeed`、`MiniMax-H3-Lite` 和 `MiniMax-H3-Max` 中可用的型号。目录可见只代表授权可见，实际生成能力仍需以真实调用为准。
+- H3 使用原生异步接口：`POST /v2/video_generation` 创建一次任务，`GET /v2/query/video_generation/:task_id` 查询结果。不能使用模型广场自动生成的 Chat Completions 示例，视频模型会被发到聊天适配器而报 `unknown model`。画幅、时长和清晰度分别通过 `ratio`、`duration`、`resolution` 字段提交；H3 提供 768P / 2K，Highspeed / Lite / Max 提供 480P / 768P。H3 / Highspeed / Lite 为 4–15 秒，Max 为 5–15 秒，滑块按整数秒选择。
+- 参考图支持 JPG、PNG、WebP，最大 10MB；发送前自动校正方向，等比缩至最长边 1920 像素并编码为 JPEG，不裁切。首帧图生模式使用 `ratio: adaptive`，画幅跟随参考图；固定画幅只用于文生视频。上游回传的 `ratio` 可能只是请求值，实际成片尺寸以视频元数据为准。
+- 浏览器先获取本地任务编号，再轮询 `/api/video/tasks/:id`。最近 12 个任务保存在本浏览器，刷新页面可继续查看；提交响应丢失时通过 `/api/video/requests/:clientRequestId` 找回任务。
+- 服务端任务元数据保存在 `.cache/video-tasks/`（已忽略），不写入参考图或 API Key。创建后立即保存上游任务编号。服务重启后，未完成任务标记为「结果待确认」；刷新状态可使用原编号继续查询，不会重新生成。
+- 创建任务遇到 504、连接断开或缺少上游编号时显示「结果待确认」，不会自动重试生成。接受任务后，查询失败会保留运行状态和按钮锁定，后续只重试读取状态；成功或明确失败后解锁。全局最多同时运行两个任务。
+- 原视频由上游提供，链接可能过期；浏览器播放及下载能力取决于上游链接。建议成功后及时打开并保存。
+
+验证命令：`node --test test/minimax-video.test.js`、`npm run typecheck:video --prefix frontend`、`npm run frontend:build`。契约测试使用模拟上游，不消耗生成额度。

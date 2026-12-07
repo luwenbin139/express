@@ -138,9 +138,11 @@ Wan 2.7 的官方原生图像编辑使用多模态 `input.messages`，局部编�
 - `size`：可省略，默认 `auto`；也可传已选图片模型支持的 `WIDTHxHEIGHT`。除 `auto` 外，宽高必须都是 16 的倍数，比例在 1:3～3:1，最长边不超过 3840px，总像素为 655,360～8,294,400。
 - `images`：可选的一个或多个参考图片。是否存在参考图就是服务端选择“生成”或“编辑”的唯一依据，不接受客户端 `mode`。
 
-浏览器接口始终返回 SSE，事件包括 `status`、`heartbeat`、`partial_image`、`final_image`、`done` 和 `error`。无参考图时可以收到 `partial_image`；参考图编辑会在上游完成后收到 `final_image`。响应头 `X-Request-ID` 以及图片/错误事件中的 `requestId` 可用于定位请求。
+浏览器接口始终返回 SSE，并立即发送响应头，禁止代理缓冲。事件包括 `status`、`heartbeat`、`partial_image`、`final_image`、`done` 和 `error`；生成和参考图编辑均支持可选的阶段性预览，最终以完成事件中的图片为准。响应头 `X-Request-ID` 以及图片/错误事件中的 `requestId` 可用于定位请求。
 
-服务端会记录不含敏感内容的单行请求指标，例如操作类型、参考图数量与总字节数、尺寸、上游端点、模型、HTTP 状态和各阶段耗时。日志不会记录图片、Base64、完整提示词、API Key 或 Authorization。
+上游的 `keepalive`、`heartbeat` 及 SSE 注释会立即转成 `heartbeat`，带 `source: "upstream"`；项目每 20 秒额外发送 `source: "local"` 心跳。只有上游实际发送数据，才能维持上游到网关这一段的连接；本地心跳只能维持项目到浏览器这一段。因此 SSE 能缓解上游静默导致的约 36 秒网关超时，但不能保证所有 504 都消失。该逻辑由图片工作台、英语工作台和局部编辑共用。
+
+服务端会记录不含敏感内容的单行请求指标，例如操作类型、参考图数量与总字节数、尺寸、上游端点、模型、HTTP 状态和各阶段耗时。`upstreamResponseMode` 标明实际接收的是 `sse`、`json` 还是未识别类型的 `unknown`，`firstUpstreamEventMs` 和 `upstreamHeartbeatCount` 分别记录首个上游事件耗时与上游保活次数，可据此确认真正的上游流式响应。日志不会记录图片、Base64、完整提示词、API Key 或 Authorization。
 
 ## 校验
 

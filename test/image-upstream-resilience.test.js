@@ -131,6 +131,112 @@ function sseImage(image = TINY_PNG_B64) {
   return `event: final_image\ndata: ${JSON.stringify({ image })}\n\nevent: done\ndata: {}\n\n`;
 }
 
+// 上游先保活，收到下游 heartbeat 后才放行成图，验证没有等整个响应结束再转发。
+for (const [route, referenceCount] of [
+  ['/api/generate-image-stream', 0],
+  ['/api/generate-image-stream', 4],
+  ['/api/english/generate-image-stream', 0],
+]) {
+  test(`${route} streams upstream keepalive before the final image (${referenceCount} references)`, async () => {
+    let upstream, cancelled = false, calls = 0, reader, deadline;
+    const encoder = new TextEncoder();
+    fakeImagesFetch(async (url, options) => {
+      calls++;
+      assert.match(options.headers.Accept, /text\/event-stream/);
+      if (referenceCount) {
+        assert.equal(new URL(url).pathname, '/v1/images/edits');
+        assert.equal(options.body.get('stream'), 'true');
+        assert.equal(options.body.getAll('image[]').length, referenceCount);
+      } else {
+        assert.equal(new URL(url).pathname, '/v1/images/generations');
+        const payload = JSON.parse(options.body);
+        assert.equal(payload.stream, true);
+        assert.equal(payload.size, '1536x864');
+      }
+      return new Response(new ReadableStream({
+        start(controller) {
+          upstream = controller;
+          const heartbeat = 'event: keepalive\r\ndata: {"type":"keepalive"}\r\n\r\n';
+          // 包含跨 chunk 的 CRLF，贴近真实网络分片。
+          controller.enqueue(encoder.encode(heartbeat.slice(0, -1)));
+          controller.enqueue(encoder.encode(heartbeat.slice(-1)));
+        },
+        cancel() { cancelled = true; },
+      }), { headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
+    });
+    try {
+      const form = new FormData();
+      form.append('prompt', 'Draw two cats');
+      form.append('model', 'gpt-image-2.6-flare');
+      form.append('size', '1536x864');
+      for (let i = 0; i < referenceCount; i++) {
+        form.append('images', new Blob([Buffer.from(TINY_PNG_B64, 'base64')], { type: 'image/png' }), `reference-${i}.png`);
+      }
+      const response = await realFetch(`${await base()}${route}`, { method: 'POST', body: form });
+      assert.match(response.headers.get('content-type'), /text\/event-stream/);
+      assert.equal(response.headers.get('x-accel-buffering'), 'no');
+      reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let received = '';
+      const heartbeatArrived = (async () => {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) return false;
+          received += decoder.decode(value, { stream: true });
+          if (/event: heartbeat\ndata: [^\n]*"source":"upstream"/.test(received)) return true;
+        }
+      })();
+      assert.equal(await Promise.race([
+        heartbeatArrived,
+        new Promise(resolve => { deadline = setTimeout(() => resolve(false), 1000); }),
+      ]), true, 'upstream heartbeat must reach the client before the image is released');
+      clearTimeout(deadline);
+      assert.doesNotMatch(received, /event: final_image|event: done/);
+      upstream.enqueue(encoder.encode(`event: image_generation.completed\ndata: ${JSON.stringify({ type: 'image_generation.completed', b64_json: TINY_PNG_B64 })}\n\n`));
+      // 不主动关闭上游；完成事件应让代理结束读取并释放连接。
+      while (true) {
+        const { value, done } = await reader.read();
+        received += decoder.decode(value, { stream: !done });
+        if (done) break;
+      }
+      assert.equal(calls, 1);
+      assert.equal(cancelled, true);
+      assert.equal((received.match(/event: final_image/g) || []).length, 1);
+      assert.match(received, /event: done/);
+      assert.doesNotMatch(received, /event: error/);
+    } finally {
+      clearTimeout(deadline);
+      if (upstream && !cancelled) upstream.close();
+      await reader?.cancel().catch(() => {});
+      global.fetch = realFetch;
+    }
+  });
+}
+
+test('a heartbeat-only stream is an explicit failure and is not submitted again', async () => {
+  let calls = 0;
+  fakeImagesFetch(async () => {
+    calls++;
+    return new Response('event: keepalive\ndata: {"type":"keepalive"}\n\n', {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  });
+  try {
+    const form = new FormData();
+    form.append('prompt', 'Draw two cats');
+    form.append('model', 'gpt-image-2.6-flare');
+    form.append('size', '1536x864');
+    const response = await realFetch(`${await base()}/api/generate-image-stream`, { method: 'POST', body: form });
+    const text = await response.text();
+    assert.equal(calls, 1);
+    assert.match(text, /"upstreamResponseMode":"sse"/);
+    assert.match(text, /"source":"upstream"/);
+    assert.match(text, /event: error/);
+    assert.match(text, /未返回最终图片/);
+    assert.doesNotMatch(text, /event: final_image|event: done/);
+  } finally { global.fetch = realFetch; }
+});
+
 test('reference edits request upstream SSE and accept a final event without a preview', async () => {
   let calls = 0, submittedForm, submittedPath;
   fakeImagesFetch(async (url, options) => {
@@ -185,6 +291,7 @@ test('a 504 then 200 is retried serially and the client sees one final image', a
     assert.equal(response.status, 200);
     const text = await response.text();
     assert.match(text, /event: final_image/);
+    assert.match(text, /"upstreamResponseMode":"json"/);
     assert.equal(calls, 2, 'exactly one retry');
     assert.equal(maxConcurrent, 1, 'never more than one upstream call in flight');
     assert.equal(getImageUpstreamQueueDepth(), 0);

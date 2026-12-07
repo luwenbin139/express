@@ -348,6 +348,33 @@ test("Images API path is selected only from the derived operation", () => {
   assert.strictEqual(getImagesApiPath("edit"), "/v1/images/edits");
 });
 
+test("upstream keepalive variants become heartbeats without completing the image", () => {
+  for (const block of [
+    'event: keepalive\ndata: {"type":"keepalive"}',
+    'event: keepalive\ndata: {}',
+    'data: {"type":"keepalive"}',
+    'event: heartbeat',
+    ': keep-alive',
+  ]) {
+    const context = createStreamContext();
+    processImagesSseBlock(block, context);
+    assert.match(context.res.body, /event: heartbeat/);
+    assert.match(context.res.body, /"source":"upstream"/);
+    assert.strictEqual(context.metrics.upstreamHeartbeatCount, 1);
+    assert.ok(context.metrics.firstUpstreamEventAt >= context.metrics.startedAt);
+    assert.strictEqual(context.completed, false);
+    assert.strictEqual(context.failed, false);
+    assert.doesNotMatch(context.res.body, /event: final_image|event: done|event: error/);
+  }
+});
+
+test("upstream heartbeats do not emit events after completion", () => {
+  const context = createStreamContext();
+  context.completed = true;
+  processImagesSseBlock('event: keepalive\ndata: {"type":"keepalive"}', context);
+  assert.strictEqual(context.res.body, '');
+});
+
 test("generation partial and completed events map to the internal SSE protocol", () => {
   const context = createStreamContext("generate");
   processImagesSseBlock(
@@ -424,6 +451,9 @@ test("image request metrics contain only the approved non-sensitive fields", () 
     endpoint: "/v1/images/edits",
     model: "gpt-image-2.6-flare",
     upstreamConnectedAt: 1100,
+    upstreamResponseMode: "sse",
+    firstUpstreamEventAt: 1150,
+    upstreamHeartbeatCount: 4,
     firstImageAt: 1200,
     completedAt: 1300,
     prompt: "private prompt",
@@ -434,6 +464,9 @@ test("image request metrics contain only the approved non-sensitive fields", () 
   const serialized = JSON.stringify(record);
 
   assert.strictEqual(record.connectMs, 100);
+  assert.strictEqual(record.upstreamResponseMode, "sse");
+  assert.strictEqual(record.firstUpstreamEventMs, 150);
+  assert.strictEqual(record.upstreamHeartbeatCount, 4);
   assert.strictEqual(record.firstImageMs, 200);
   assert.strictEqual(record.completedMs, 300);
   assert.strictEqual(record.durationMs, 400);
@@ -605,6 +638,9 @@ test("createImageRateLimiter returns SSE 429 for limited stream requests", () =>
     statusCode: 200,
     body: "",
     ended: false,
+    flushHeaders() {
+      this.headersFlushed = true;
+    },
     writeHead(code, headers) {
       this.statusCode = code;
       this.headers = headers;
@@ -626,6 +662,7 @@ test("createImageRateLimiter returns SSE 429 for limited stream requests", () =>
     });
 
     assert.strictEqual(res.statusCode, 429);
+    assert.strictEqual(res.headersFlushed, true);
     assert.match(res.body, /event: error/);
     assert.match(res.body, /request-rate/);
     assert.strictEqual(res.ended, true);

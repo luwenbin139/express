@@ -27,7 +27,7 @@ const IMAGE_PARTIAL_COUNT = 1;
 const IMAGE_REQUEST_TIMEOUT_MS = 12 * 60 * 1000;
 // 图片编辑使用上游 SSE，允许只有完成事件、没有阶段性预览；保留独立的请求超时。
 const IMAGE_EDIT_REQUEST_TIMEOUT_MS = 3 * 60 * 1000;
-// 上游网关（Tengine）约 37s 硬超时；504/502 时自动串行重试，但任意时刻只允许 1 个上游图片请求在飞。
+// 上游无数据时可能触发 Tengine 空闲超时；请求 SSE 以接收上游保活，瞬时错误仅串行重试。
 const IMAGE_UPSTREAM_MAX_ATTEMPTS = Math.max(1, Number(process.env.IMAGE_UPSTREAM_MAX_ATTEMPTS) || 6);
 const IMAGE_UPSTREAM_RETRY_BASE_MS = Math.max(0, Number(process.env.IMAGE_UPSTREAM_RETRY_BASE_MS) || 1500);
 const IMAGE_UPSTREAM_SINGLE_FLIGHT = process.env.IMAGE_UPSTREAM_SINGLE_FLIGHT !== "0";
@@ -784,6 +784,7 @@ function writeSseHead(res, statusCode = 200) {
     "Content-Type": "text/event-stream; charset=utf-8",
     "X-Accel-Buffering": "no",
   });
+  res.flushHeaders();
 }
 
 function sendSseEventIfWritable(res, event, data) {
@@ -798,6 +799,7 @@ function sendSseEventIfWritable(res, event, data) {
 function startSseHeartbeat(res) {
   const timer = setInterval(() => {
     sendSseEventIfWritable(res, "heartbeat", {
+      source: "local",
       message: "生成仍在进行，请继续等待",
       timestamp: Date.now(),
     });
@@ -898,12 +900,33 @@ function sendImagesStreamError(context, message, options = {}) {
   markStreamCompleted(context);
 }
 
+function sendImagesUpstreamHeartbeat(context) {
+  if (context.metrics) {
+    context.metrics.upstreamHeartbeatCount = (context.metrics.upstreamHeartbeatCount || 0) + 1;
+  }
+  sendSseEventIfWritable(context.res, "heartbeat", {
+    source: "upstream",
+    message: "图片服务仍在生成，请继续等待",
+    timestamp: Date.now(),
+    ...getStreamImageMetadata(context),
+  });
+}
+
 // 把 Images API 的生成/编辑事件翻译成前端稳定使用的 SSE 协议。
 function processImagesSseBlock(block, context) {
+  if (context.completed || !block.trim()) return;
+  if (context.metrics && !context.metrics.firstUpstreamEventAt) {
+    context.metrics.firstUpstreamEventAt = Date.now();
+  }
+
   const parsed = parseSseBlock(block.trim());
-  if (!parsed.data || parsed.data === "[DONE]" || context.completed) {
+  // 网关可能用事件或 SSE 注释保活；收到后立即转发，不等待成图。
+  if (parsed.event === "keepalive" || parsed.event === "heartbeat"
+    || (!parsed.data && block.trim().startsWith(":"))) {
+    sendImagesUpstreamHeartbeat(context);
     return;
   }
+  if (!parsed.data || parsed.data === "[DONE]") return;
 
   let data;
   try {
@@ -917,6 +940,11 @@ function processImagesSseBlock(block, context) {
   }
 
   const type = typeof data.type === "string" ? data.type : parsed.event;
+
+  if (type === "keepalive" || type === "heartbeat") {
+    sendImagesUpstreamHeartbeat(context);
+    return;
+  }
 
   if (type === "image_generation.partial_image" || type === "image_edit.partial_image") {
     const image = normalizeImagePayload(data.b64_json);
@@ -1067,6 +1095,9 @@ function createImageRequestMetric(metrics, result = {}, endedAt = Date.now()) {
     endpoint: metrics && metrics.endpoint,
     model: metrics && metrics.model,
     upstreamHttpStatus: result.upstreamHttpStatus ?? (metrics && metrics.upstreamHttpStatus),
+    upstreamResponseMode: metrics && metrics.upstreamResponseMode,
+    upstreamHeartbeatCount: metrics && metrics.upstreamHeartbeatCount,
+    firstUpstreamEventMs: durationFromStart(metrics && metrics.firstUpstreamEventAt),
     connectMs: durationFromStart(metrics && metrics.upstreamConnectedAt),
     firstImageMs: durationFromStart(metrics && metrics.firstImageAt),
     completedMs: durationFromStart(metrics && metrics.completedAt),
@@ -1209,10 +1240,6 @@ async function attemptImagesApiOnce(request, res, metrics, controller, timedOutR
     });
     metrics.upstreamConnectedAt = Date.now();
     metrics.upstreamHttpStatus = upstreamResponse.status;
-    sendSseEventIfWritable(res, "status", {
-      message: "图片服务已响应，正在读取结果...",
-      ...getStreamImageMetadata(context),
-    });
     const contentType = upstreamResponse.headers.get("content-type") || "";
 
     if (!upstreamResponse.ok) {
@@ -1228,12 +1255,18 @@ async function attemptImagesApiOnce(request, res, metrics, controller, timedOutR
       };
     }
 
+    const normalizedContentType = contentType.toLowerCase();
+    metrics.upstreamResponseMode = normalizedContentType.includes("text/event-stream")
+      ? "sse" : normalizedContentType.includes("json") ? "json" : "unknown";
     sendSseEventIfWritable(res, "status", {
-      message: "已连接图片服务，正在等待模型返回...",
+      message: metrics.upstreamResponseMode === "sse"
+        ? "已连接图片服务，正在流式接收结果..."
+        : "图片服务返回非流式响应，正在读取结果...",
+      upstreamResponseMode: metrics.upstreamResponseMode,
       ...getStreamImageMetadata(context),
     });
 
-    if (contentType.includes("text/event-stream")) {
+    if (metrics.upstreamResponseMode === "sse") {
       await consumeImagesSseResponse(upstreamResponse, context);
     } else {
       const responseText = await readUpstreamResponseText(upstreamResponse);

@@ -2,50 +2,21 @@ const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
 
+const { test } = require('node:test');
 const {
-  isImageDataUrl,
-  normalizeImagePayload,
-  getImageDataUrlDecodedByteLength,
-  collectJsonImageDataUrls,
-  validateImageDataUrls,
-  normalizeUploadedFiles,
-  validateReferenceImages,
-  getRequestImageInput,
-  createImageGenerationPayload,
-  createImageEditFormData,
-  getImagesApiPath,
-  getImageStreamRequest,
-  validateImageStreamRequest,
-  getImageStreamValidationError,
-  processImagesSseBlock,
-  processImagesJsonResponse,
-  createImageRequestMetric,
-  getMultipartContentLengthError,
-  getBadUpstreamImageMessage,
-  parseUpstreamImageError,
-  getBadUpstreamImageError,
-  getMaxUploadImages,
-  isAllowedImageSize,
-  parseAllowedCorsOrigins,
-  createCorsOptions,
-  getImageRateLimitPerHour,
-  createImageRateLimiter,
-  resolveImageProvider,
-  MAX_UPLOAD_IMAGES,
-  MAX_UPLOAD_IMAGE_BYTES,
-  MAX_UPLOAD_TOTAL_BYTES,
-  getMaxMultipartRequestBytes,
-} = require("../index");
-
-function test(name, fn) {
-  try {
-    fn();
-    console.log(`✓ ${name}`);
-  } catch (error) {
-    console.error(`✗ ${name}`);
-    throw error;
-  }
-}
+  parseImageDataUrl, collectJsonImageDataUrls, validateImageDataUrls,
+  normalizeUploadedFiles, validateReferenceImages, getRequestImageInput, getMultipartContentLengthError,
+  getMaxUploadImages, MAX_UPLOAD_IMAGES, MAX_UPLOAD_IMAGE_BYTES, MAX_UPLOAD_TOTAL_BYTES, getMaxMultipartRequestBytes,
+} = require('../image-uploads');
+const {
+  createImageGenerationPayload, createImageEditFormData, getImagesApiPath, getImageStreamRequest,
+  validateImageStreamRequest, isAllowedImageSize, resolveImageProvider,
+} = require('../image-request');
+const {
+  normalizeImagePayload, processImagesSseBlock, processImagesJsonResponse,
+  getBadUpstreamImageMessage, parseUpstreamImageError, getBadUpstreamImageError,
+} = require('../image-stream');
+const { createImageRequestMetric, getImageRateLimitPerHour, createImageRateLimiter } = require('../image-api');
 
 function createPngBuffer(size = 8) {
   const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -85,7 +56,6 @@ function createStreamContext(operation = "generate", model = "gpt-image-2.6-flar
   return {
     completed: false,
     failed: false,
-    finalImage: "",
     operation,
     endpoint: getImagesApiPath(operation),
     model,
@@ -97,16 +67,16 @@ function createStreamContext(operation = "generate", model = "gpt-image-2.6-flar
 
 const longBase64 = Buffer.alloc(96, 1).toString("base64");
 
-test("isImageDataUrl accepts png jpeg jpg and webp data urls", () => {
-  assert.strictEqual(isImageDataUrl("data:image/png;base64,QUJD"), true);
-  assert.strictEqual(isImageDataUrl("data:image/jpeg;base64,QUJD"), true);
-  assert.strictEqual(isImageDataUrl("data:image/jpg;base64,QUJD"), true);
-  assert.strictEqual(isImageDataUrl("data:image/webp;base64,QUJD"), true);
+test("parseImageDataUrl accepts png jpeg jpg and webp data urls", () => {
+  for (const type of ["png", "jpeg", "jpg", "webp"]) {
+    const parsed = parseImageDataUrl(`data:image/${type};base64,QUJD`);
+    assert.strictEqual(parsed.mimetype, type === "jpg" ? "image/jpeg" : `image/${type}`);
+  }
 });
 
-test("isImageDataUrl rejects unsupported image formats", () => {
-  assert.strictEqual(isImageDataUrl("data:image/gif;base64,QUJD"), false);
-  assert.strictEqual(isImageDataUrl("not-an-image"), false);
+test("parseImageDataUrl rejects unsupported image formats", () => {
+  assert.strictEqual(parseImageDataUrl("data:image/gif;base64,QUJD"), null);
+  assert.strictEqual(parseImageDataUrl("not-an-image"), null);
 });
 
 test("normalizeImagePayload returns the first nested image payload", () => {
@@ -126,10 +96,10 @@ test("collectJsonImageDataUrls supports legacy image and current images fields",
   );
 });
 
-test("getImageDataUrlDecodedByteLength returns the decoded byte count", () => {
-  const image = createReferenceImage(21);
-  assert.strictEqual(getImageDataUrlDecodedByteLength(toDataUrl(image)), 21);
-  assert.strictEqual(getImageDataUrlDecodedByteLength("not-an-image"), 0);
+test("parseImageDataUrl returns the decoded byte count including padded inputs", () => {
+  for (const size of [19, 20, 21]) {
+    assert.strictEqual(parseImageDataUrl(toDataUrl(createReferenceImage(size))).size, size);
+  }
 });
 
 test("getMaxUploadImages defaults to 4 and accepts only Images API bounds", () => {
@@ -279,7 +249,7 @@ test("explicit invalid sizes produce a validation error instead of falling back"
   assert.strictEqual(request.size, "1920x1080");
   assert.strictEqual(error.statusCode, 400);
   assert.strictEqual(error.errorStage, "size");
-  assert.match(getImageStreamValidationError(request), /输出尺寸不合法/);
+  assert.match(validateImageStreamRequest(request).message, /输出尺寸不合法/);
 });
 
 test("unsupported image models are rejected before calling the upstream API", () => {
@@ -300,15 +270,14 @@ test("image request validation checks prompt, size, and server configuration", (
     prompt: "draw",
     model: "gpt-image-2.6-flare",
     provider: { apiKey: "key", missingKeyEnv: "OPENAI_API_KEY" },
-    requestedSize: "",
     size: "auto",
     totalImageBytes: 0,
   };
 
   assert.strictEqual(validateImageStreamRequest(valid), null);
-  assert.match(getImageStreamValidationError({ ...valid, prompt: "" }), /请输入图片提示词/);
-  assert.match(getImageStreamValidationError({ ...valid, prompt: "x".repeat(2001) }), /最多 2000 个字符/);
-  assert.match(getImageStreamValidationError({ ...valid, provider: { apiKey: "", missingKeyEnv: "OPENAI_API_KEY" } }), /服务端缺少 OPENAI_API_KEY/);
+  assert.match(validateImageStreamRequest({ ...valid, prompt: "" }).message, /请输入图片提示词/);
+  assert.match(validateImageStreamRequest({ ...valid, prompt: "x".repeat(2001) }).message, /最多 2000 个字符/);
+  assert.match(validateImageStreamRequest({ ...valid, provider: { apiKey: "", missingKeyEnv: "OPENAI_API_KEY" } }).message, /服务端缺少 OPENAI_API_KEY/);
 });
 
 test("generation payload targets the selected image model directly with streaming", () => {
@@ -428,6 +397,7 @@ test("Images API error events become one internal error event", () => {
 test("successful non-streaming Images JSON remains compatible", () => {
   const context = createStreamContext("generate");
   assert.strictEqual(processImagesJsonResponse({ data: [{ b64_json: longBase64 }] }, context), true);
+  assert.strictEqual(context.res.body.split(longBase64).length - 1, 1, "only final_image carries the full image");
   assert.match(context.res.body, /event: final_image/);
   assert.match(context.res.body, /event: done/);
   assert.strictEqual(context.completed, true);
@@ -567,40 +537,6 @@ test("other upstream failures keep a generic headline and parsed detail", () => 
       errorCode: "invalid_request_error",
     }
   );
-});
-
-test("parseAllowedCorsOrigins trims comma-separated origins", () => {
-  assert.deepStrictEqual([...parseAllowedCorsOrigins("https://a.example, https://b.example ,, ")], [
-    "https://a.example",
-    "https://b.example",
-  ]);
-});
-
-test("createCorsOptions allows no-origin and configured origins only", () => {
-  const previous = process.env.CORS_ORIGIN;
-  process.env.CORS_ORIGIN = "https://allowed.example";
-  const options = createCorsOptions();
-
-  try {
-    options.origin(undefined, (error, allowed) => {
-      assert.ifError(error);
-      assert.strictEqual(allowed, true);
-    });
-    options.origin("https://allowed.example", (error, allowed) => {
-      assert.ifError(error);
-      assert.strictEqual(allowed, true);
-    });
-    options.origin("https://blocked.example", (error, allowed) => {
-      assert.ifError(error);
-      assert.strictEqual(allowed, false);
-    });
-  } finally {
-    if (previous === undefined) {
-      delete process.env.CORS_ORIGIN;
-    } else {
-      process.env.CORS_ORIGIN = previous;
-    }
-  }
 });
 
 test("getImageRateLimitPerHour defaults to 20 and supports disable", () => {
@@ -785,28 +721,27 @@ test("resolveImageProvider uses the documented backup URL and key error when bac
 test("frontend uses direct automatic operation selection and matching limits", () => {
   const appSource = fs.readFileSync(path.join(__dirname, "../frontend/src/App.tsx"), "utf8");
 
-  assert.match(appSource, /const MAX_REFERENCE_IMAGES = 4;/);
+  assert.match(appSource, /nextCount >= maxReferenceImages/);
   assert.match(appSource, /const MAX_REFERENCE_TOTAL_SIZE = 40 \* 1024 \* 1024;/);
   assert.match(appSource, /const IMAGE_SIZE_OPTIONS = \["auto", "1024x1024", "1024x1536", "1536x1024", "2048x1152", "1152x2048"\];/);
   assert.doesNotMatch(appSource, /DEFAULT_IMAGE_MODEL|IMAGE_MODEL_OPTIONS|gpt-image-2\.5-flare/);
-  assert.match(appSource, /const IMAGE_MODELS_ENDPOINT = "\/api\/image-models";/);
-  assert.match(appSource, /fetch\(IMAGE_MODELS_ENDPOINT/);
+  assert.match(appSource, /useImageModels\(\)/);
   assert.match(appSource, /formData\.append\("model", model\)/);
   assert.doesNotMatch(appSource, /formData\.append\("mode"/);
   assert.doesNotMatch(appSource, /1920x1080/);
   assert.match(appSource, /required\s+maxLength=\{MAX_PROMPT_LENGTH\}/);
   assert.match(appSource, /required\s+maxLength=\{MAX_REFINEMENT_PROMPT_LENGTH\}/);
   assert.match(appSource, /const refinementRequest = createRefinementPrompt\(nextPrompt\);/);
-  assert.match(appSource, /最多 4 张 \/ 单张 20MB \/ 合计 40MB/);
+  assert.match(appSource, /最多 \{maxReferenceImages\} 张 \/ 单张 20MB \/ 合计 40MB/);
   assert.match(appSource, /setGenerationError\(nextError\)/);
-  assert.match(appSource, /if \(bestSseError\) return false;/);
+  assert.match(appSource, /await readImageStream\(response/);
   assert.match(appSource, /generationError\.detail/);
   assert.match(appSource, /请求 ID：\{generationError\.requestId\}/);
   assert.match(appSource, /createImageFormData\(refinementRequest, size, model, \[generatedImageFile\]\)/);
 });
 
 test("runtime and docs no longer route image requests through Responses API", () => {
-  const serverSource = fs.readFileSync(path.join(__dirname, "../index.js"), "utf8");
+  const serverSource = fs.readFileSync(path.join(__dirname, "../image-request.js"), "utf8");
   const readmeSource = fs.readFileSync(path.join(__dirname, "../README.md"), "utf8");
 
   assert.doesNotMatch(serverSource, /\/v1\/responses|OPENAI_RESPONSES_MODEL|response\.image_generation_call/);
@@ -822,4 +757,9 @@ test("frontend no longer exposes local image editing and keeps reference-image r
   assert.doesNotMatch(appSource, /图片局部编辑|局部修改|input_image_mask|maskFile/);
   assert.match(appSource, /可选：上传或粘贴参考图/);
   assert.match(appSource, /createImageFormData\(refinementRequest, size, model, \[generatedImageFile\]\)/);
+});
+
+test('malformed base64 padding cannot silently truncate an image', () => {
+  const url = toDataUrl(createReferenceImage());
+  assert.throws(() => validateImageDataUrls([url + 'abcd']), /仅支持 PNG、JPG 或 WebP 图片/);
 });

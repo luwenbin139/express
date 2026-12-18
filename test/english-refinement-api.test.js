@@ -1,8 +1,6 @@
-const { test, after } = require('node:test');
+const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { app } = require('../index');
-const server = app.listen(0, '127.0.0.1');
-after(() => server.close());
+const { base } = require('./server');
 const realFetch = global.fetch;
 function png(width, height) {
   const bytes = Buffer.alloc(33);
@@ -12,7 +10,6 @@ function png(width, height) {
   bytes[24] = 8; bytes[25] = 6;
   return bytes;
 }
-async function base() { if (!server.listening) await new Promise(resolve => server.once('listening', resolve)); return `http://127.0.0.1:${server.address().port}`; }
 function form(maskSize = [32, 32], model = 'gpt-image-2.6-sunburst') {
   const data = new FormData();
   data.append('prompt', '只修正手与桶把'); data.append('model', model); data.append('size', 'auto');
@@ -76,3 +73,9 @@ for (const scenario of [
     } finally { global.fetch = realFetch; }
   });
 }
+
+test('a trailing slash cannot bypass mandatory mask validation', async () => {
+  const response = await realFetch(`${await base()}/api/english/refine-image-stream/`, { method: 'POST', body: form(null) });
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).message, /蒙版/);
+});

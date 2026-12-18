@@ -2,6 +2,21 @@ import AppNavigation from "./AppNavigation";
 import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, ClipboardEvent, CSSProperties, FormEvent, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
+import { useImageModels } from "./useImageModels";
+import { readImageStream, ImageStreamError, imageErrorMessage } from "./image-stream.mjs";
+import {
+  ALLOWED_TYPES, ID_PHOTO_SPECS, ID_PHOTO_BACKGROUNDS, getCompressionMimeType,
+  createImageFileFromSource, createIdPhotoPrompt, createStandardIdPhotoBlob, createIdPhotoFileName,
+  createTransparentPngBlob, createTransparentFileName, createBorderlessImageBlob, createBorderlessFileName,
+  createCompressedImageBlob, createCompressedFileName,
+} from "./image-tools";
+import { createImagesPdfFileName, isPdfFile, createPdfImageOutput, createPdfFromImages } from "./pdf-tools";
+import type { PdfImageOutput, PdfOutput } from "./pdf-tools";
+import {
+  MAX_HISTORY_ITEMS, getGenerationHistory, saveGenerationHistory, deleteGenerationHistory,
+  clearGenerationHistory, formatHistoryTime,
+} from "./generation-history";
+import type { GenerationHistoryEntry } from "./generation-history";
 
 type ImageFile = {
   id: string;
@@ -10,16 +25,6 @@ type ImageFile = {
 };
 
 type GenerationState = "idle" | "generating" | "cancelled" | "success" | "error";
-
-type SseMessage = {
-  event: string;
-  data: string;
-};
-
-type SseMessageResult = {
-  successfulImage?: boolean;
-  generationError?: GenerationError;
-};
 
 type GenerationError = {
   message: string;
@@ -39,57 +44,7 @@ type TransparentPreview = {
   size?: number;
 };
 
-type CompressedImageResult = {
-  blob: Blob;
-  reachedTarget: boolean;
-};
-
-type BorderTrimResult = {
-  blob: Blob;
-  wasTrimmed: boolean;
-};
-
-type PdfImageOutput = {
-  name: string;
-  downloadUrl: string;
-  previewUrl: string;
-  size: number;
-  pageCount: number;
-  isArchive: boolean;
-};
-
-type PdfOutput = {
-  name: string;
-  downloadUrl: string;
-  size: number;
-  pageCount: number;
-};
-
-type GenerationHistoryEntry = {
-  id: string;
-  image: string;
-  prompt: string;
-  size: string;
-  createdAt: number;
-};
-
-type IdPhotoSpec = {
-  id: string;
-  label: string;
-  width: number;
-  height: number;
-  millimeters: string;
-};
-
-type IdPhotoBackground = {
-  id: string;
-  label: string;
-  color: string;
-};
-
 const API_ENDPOINT = "/api/generate-image-stream";
-const IMAGE_MODELS_ENDPOINT = "/api/image-models";
-const MAX_REFERENCE_IMAGES = 4;
 const MAX_REFERENCE_FILE_SIZE = 20 * 1024 * 1024;
 const MAX_REFERENCE_TOTAL_SIZE = 40 * 1024 * 1024;
 const MAX_PROMPT_LENGTH = 2000;
@@ -97,92 +52,17 @@ const REFINEMENT_PROMPT_PREFIX = "请基于当前最终图继续修改，只按�
 const MAX_REFINEMENT_PROMPT_LENGTH = MAX_PROMPT_LENGTH - REFINEMENT_PROMPT_PREFIX.length;
 const MAX_TRANSPARENT_FILE_SIZE = 10 * 1024 * 1024;
 const MAX_TOOL_FILE_SIZE = 50 * 1024 * 1024;
-const ALLOWED_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
-const PDF_MIME_TYPE = "application/pdf";
 const DEFAULT_IMAGE_SIZE = "auto";
 const IMAGE_SIZE_OPTIONS = ["auto", "1024x1024", "1024x1536", "1536x1024", "2048x1152", "1152x2048"];
-const ID_PHOTO_SPECS: IdPhotoSpec[] = [
-  { id: "one-inch", label: "一寸", width: 295, height: 413, millimeters: "25 x 35 mm" },
-  { id: "small-one-inch", label: "小一寸", width: 260, height: 378, millimeters: "22 x 32 mm" },
-  { id: "two-inch", label: "二寸", width: 413, height: 579, millimeters: "35 x 49 mm" },
-];
-const ID_PHOTO_BACKGROUNDS: IdPhotoBackground[] = [
-  { id: "blue", label: "蓝底", color: "#438EDB" },
-  { id: "white", label: "白底", color: "#FFFFFF" },
-  { id: "red", label: "红底", color: "#C8222A" },
-];
 const COMPRESSION_TARGETS = [
   { label: "1 MB", value: 1 * 1024 * 1024 },
   { label: "5 MB", value: 5 * 1024 * 1024 },
   { label: "10 MB", value: 10 * 1024 * 1024 },
   { label: "100 MB", value: 100 * 1024 * 1024 },
 ];
-const MAX_COMPRESSION_DIMENSION = 4096;
-const BORDER_ANALYSIS_MAX_DIMENSION = 1600;
-const BORDER_WHITE_LUMA = 247;
-const BORDER_WHITE_CHROMA = 14;
-const BORDER_ACTIVE_RATIO = 0.18;
-const BORDER_MAX_INACTIVE_GAP = 4;
-const PDF_RENDER_SCALE = 2;
-const PDF_RENDER_MAX_DIMENSION = 4096;
 const LIGHTBOX_MIN_ZOOM = 1;
 const LIGHTBOX_MAX_ZOOM = 4;
 const LIGHTBOX_ZOOM_STEP = 0.25;
-const HISTORY_DB_NAME = "ai-image-studio";
-const HISTORY_STORE_NAME = "generation-history";
-const MAX_HISTORY_ITEMS = 12;
-
-const loadPdfImageTools = (() => {
-  let toolsPromise: Promise<{
-    getDocument: typeof import("pdfjs-dist").getDocument;
-    JSZip: typeof import("jszip").default;
-  }> | null = null;
-
-  return () => {
-    if (!toolsPromise) {
-      toolsPromise = Promise.all([
-        import("pdfjs-dist"),
-        import("pdfjs-dist/build/pdf.worker.min.mjs?url"),
-        import("jszip"),
-      ]).then(([pdfjs, worker, zip]) => {
-        pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
-        return { getDocument: pdfjs.getDocument, JSZip: zip.default };
-      });
-    }
-
-    return toolsPromise;
-  };
-})();
-
-const loadPdfWriter = (() => {
-  let writerPromise: Promise<typeof import("jspdf").jsPDF> | null = null;
-  return () => writerPromise ??= import("jspdf").then(({ jsPDF }) => jsPDF);
-})();
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function parseImageModelCatalog(payload: unknown): { models: string[]; defaultModel: string } {
-  if (!isRecord(payload) || !Array.isArray(payload.models)) {
-    throw new Error("可用模型列表格式不正确。");
-  }
-
-  const models = payload.models
-    .filter((item): item is string => typeof item === "string" && Boolean(item.trim()))
-    .map((item) => item.trim());
-
-  if (models.length === 0) {
-    throw new Error("服务端未返回可用模型。");
-  }
-
-  const defaultModel =
-    typeof payload.defaultModel === "string" && models.includes(payload.defaultModel)
-      ? payload.defaultModel
-      : models[0];
-
-  return { models, defaultModel };
-}
 
 function formatBytes(bytes: number) {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -195,110 +75,8 @@ function formatElapsed(seconds: number) {
   return `${minutes}:${remainder.toString().padStart(2, "0")}`;
 }
 
-function formatHistoryTime(timestamp: number) {
-  return new Intl.DateTimeFormat("zh-CN", {
-    month: "numeric",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(timestamp);
-}
-
 function getFinalImageFileName() {
   return `ai-image-${new Date().toISOString().replace(/[:.]/g, "-")}.png`;
-}
-
-function openHistoryDatabase() {
-  return new Promise<IDBDatabase>((resolve, reject) => {
-    const request = window.indexedDB.open(HISTORY_DB_NAME, 1);
-
-    request.onupgradeneeded = () => {
-      const database = request.result;
-      if (!database.objectStoreNames.contains(HISTORY_STORE_NAME)) {
-        const store = database.createObjectStore(HISTORY_STORE_NAME, { keyPath: "id" });
-        store.createIndex("createdAt", "createdAt");
-      }
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error("无法打开本地生成历史。"));
-  });
-}
-
-async function getGenerationHistory() {
-  const database = await openHistoryDatabase();
-
-  return new Promise<GenerationHistoryEntry[]>((resolve, reject) => {
-    const transaction = database.transaction(HISTORY_STORE_NAME, "readonly");
-    const request = transaction.objectStore(HISTORY_STORE_NAME).getAll();
-    request.onsuccess = () => {
-      database.close();
-      resolve((request.result as GenerationHistoryEntry[]).sort((first, second) => second.createdAt - first.createdAt));
-    };
-    request.onerror = () => {
-      database.close();
-      reject(request.error ?? new Error("无法读取本地生成历史。"));
-    };
-  });
-}
-
-async function saveGenerationHistory(entry: GenerationHistoryEntry) {
-  const database = await openHistoryDatabase();
-
-  return new Promise<void>((resolve, reject) => {
-    const transaction = database.transaction(HISTORY_STORE_NAME, "readwrite");
-    const store = transaction.objectStore(HISTORY_STORE_NAME);
-    store.put(entry);
-    const listRequest = store.getAll();
-
-    listRequest.onsuccess = () => {
-      const expiredItems = (listRequest.result as GenerationHistoryEntry[])
-        .sort((first, second) => second.createdAt - first.createdAt)
-        .slice(MAX_HISTORY_ITEMS);
-      expiredItems.forEach((item) => store.delete(item.id));
-    };
-    transaction.oncomplete = () => {
-      database.close();
-      resolve();
-    };
-    transaction.onerror = () => {
-      database.close();
-      reject(transaction.error ?? new Error("无法保存本地生成历史。"));
-    };
-  });
-}
-
-async function deleteGenerationHistory(id: string) {
-  const database = await openHistoryDatabase();
-
-  return new Promise<void>((resolve, reject) => {
-    const transaction = database.transaction(HISTORY_STORE_NAME, "readwrite");
-    transaction.objectStore(HISTORY_STORE_NAME).delete(id);
-    transaction.oncomplete = () => {
-      database.close();
-      resolve();
-    };
-    transaction.onerror = () => {
-      database.close();
-      reject(transaction.error ?? new Error("无法删除本地生成历史。"));
-    };
-  });
-}
-
-async function clearGenerationHistory() {
-  const database = await openHistoryDatabase();
-
-  return new Promise<void>((resolve, reject) => {
-    const transaction = database.transaction(HISTORY_STORE_NAME, "readwrite");
-    transaction.objectStore(HISTORY_STORE_NAME).clear();
-    transaction.oncomplete = () => {
-      database.close();
-      resolve();
-    };
-    transaction.onerror = () => {
-      database.close();
-      reject(transaction.error ?? new Error("无法清空本地生成历史。"));
-    };
-  });
 }
 
 function clampLightboxZoom(value: number) {
@@ -307,63 +85,6 @@ function clampLightboxZoom(value: number) {
 
 function normalizeLightboxRotation(value: number) {
   return ((Math.round(value) % 360) + 360) % 360;
-}
-
-function normalizeImageSource(value: unknown): string | null {
-  if (typeof value !== "string" || !value.trim()) return null;
-  const image = value.trim();
-  if (image.startsWith("http") || image.startsWith("data:image") || image.startsWith("blob:")) {
-    return image;
-  }
-  return `data:image/png;base64,${image}`;
-}
-
-function extractPayload(data: string): unknown {
-  const trimmed = data.trim();
-  if (!trimmed) return "";
-  try {
-    return JSON.parse(trimmed) as unknown;
-  } catch {
-    return trimmed;
-  }
-}
-
-function getTextFromPayload(payload: unknown, fallbacks: string[]) {
-  if (typeof payload === "string") return payload;
-  if (!isRecord(payload)) return "";
-  for (const key of fallbacks) {
-    const value = payload[key];
-    if (typeof value === "string") return value;
-  }
-  return JSON.stringify(payload);
-}
-
-function getGenerationErrorFromPayload(payload: unknown): GenerationError {
-  if (typeof payload === "string") {
-    return { message: payload || "图片生成流连接失败" };
-  }
-
-  if (!isRecord(payload)) {
-    return { message: "图片生成流连接失败" };
-  }
-
-  return {
-    message: getTextFromPayload(payload, ["error", "message"]) || "图片生成流连接失败",
-    detail: typeof payload.detail === "string" && payload.detail.trim() ? payload.detail.trim() : undefined,
-    requestId: typeof payload.requestId === "string" && payload.requestId.trim() ? payload.requestId.trim() : undefined,
-    retryable: payload.retryable === true,
-  };
-}
-
-function getImageFromPayload(payload: unknown) {
-  if (typeof payload === "string") return normalizeImageSource(payload);
-  if (!isRecord(payload)) return null;
-  const keys = ["image", "image_url", "imageUrl", "url", "data", "b64_json", "base64"];
-  for (const key of keys) {
-    const image = normalizeImageSource(payload[key]);
-    if (image) return image;
-  }
-  return null;
 }
 
 function createImageFormData(prompt: string, size: string, model: string, images: File[]) {
@@ -375,522 +96,8 @@ function createImageFormData(prompt: string, size: string, model: string, images
   return formData;
 }
 
-function getDataUrlMimeType(source: string) {
-  const match = source.match(/^data:(image\/(?:png|jpe?g|webp));base64,/i);
-  if (!match) return "";
-  return match[1].toLowerCase() === "image/jpg" ? "image/jpeg" : match[1].toLowerCase();
-}
-
-function getImageFileExtension(mimeType: string) {
-  if (mimeType === "image/jpeg") return "jpg";
-  if (mimeType === "image/webp") return "webp";
-  return "png";
-}
-
-async function createImageFileFromSource(source: string) {
-  const response = await fetch(source);
-
-  if (!response.ok) {
-    throw new Error("无法读取当前生成图片，请重新生成后再追加提示词。");
-  }
-
-  const blob = await response.blob();
-  const mimeType = blob.type || getDataUrlMimeType(source) || "image/png";
-
-  if (!ALLOWED_TYPES.has(mimeType)) {
-    throw new Error("当前生成图片格式不支持追加编辑。");
-  }
-
-  return new File([blob], `generated-result-${Date.now()}.${getImageFileExtension(mimeType)}`, {
-    type: mimeType,
-  });
-}
-
 function createRefinementPrompt(refinementPrompt: string) {
   return `${REFINEMENT_PROMPT_PREFIX}${refinementPrompt.trim()}`;
-}
-
-function createTransparentFileName(fileName: string) {
-  const dotIndex = fileName.lastIndexOf(".");
-  const baseName = dotIndex > 0 ? fileName.slice(0, dotIndex) : fileName;
-  return `${baseName}-transparent.png`;
-}
-
-function createCompressedFileName(fileName: string, mimeType: string) {
-  const dotIndex = fileName.lastIndexOf(".");
-  const baseName = dotIndex > 0 ? fileName.slice(0, dotIndex) : fileName;
-  return `${baseName}-compressed.${getImageFileExtension(mimeType)}`;
-}
-
-function createBorderlessFileName(fileName: string, mimeType: string) {
-  const dotIndex = fileName.lastIndexOf(".");
-  const baseName = dotIndex > 0 ? fileName.slice(0, dotIndex) : fileName;
-  return `${baseName}-no-border.${getImageFileExtension(mimeType)}`;
-}
-
-function createIdPhotoFileName(fileName: string, spec: IdPhotoSpec, background: IdPhotoBackground) {
-  return `${getFileBaseName(fileName)}-${background.id}-${spec.id}-${spec.width}x${spec.height}.png`;
-}
-
-function createIdPhotoPrompt(spec: IdPhotoSpec, background: IdPhotoBackground) {
-  return [
-    "Use case: identity-preserve.",
-    "Create a standard Chinese ID photo from this reference image.",
-    "Keep exactly the same person, face, glasses, hairstyle, pose, expression, clothing, and natural facial features.",
-    `Replace only the background with a uniform solid ${background.label} background (${background.color}), with no gradient, texture, shadow, border, watermark, or text.`,
-    `Use a ${spec.width}:${spec.height} vertical portrait composition. Center the head and shoulders, preserve appropriate top headroom, and keep the shoulders visible.`,
-    "Use clean, even studio lighting. Do not beautify, change identity, alter facial features, or add accessories.",
-  ].join("\n");
-}
-
-function getFileBaseName(fileName: string) {
-  const dotIndex = fileName.lastIndexOf(".");
-  return dotIndex > 0 ? fileName.slice(0, dotIndex) : fileName;
-}
-
-function createPdfPageImageName(fileName: string, pageNumber: number) {
-  return `${getFileBaseName(fileName)}-page-${pageNumber}.png`;
-}
-
-function createImagesPdfFileName(files: File[]) {
-  return files.length === 1 ? `${getFileBaseName(files[0].name)}.pdf` : "images-to-pdf.pdf";
-}
-
-function isPdfFile(file: File) {
-  return file.type === PDF_MIME_TYPE || file.name.toLowerCase().endsWith(".pdf");
-}
-
-function loadImageElement(file: File) {
-  return new Promise<HTMLImageElement>((resolve, reject) => {
-    const url = URL.createObjectURL(file);
-    const image = new Image();
-
-    image.onload = () => {
-      URL.revokeObjectURL(url);
-      resolve(image);
-    };
-    image.onerror = () => {
-      URL.revokeObjectURL(url);
-      reject(new Error("图片读取失败，请换一张 PNG、JPG 或 WebP 图片。"));
-    };
-    image.src = url;
-  });
-}
-
-function canvasToBlob(canvas: HTMLCanvasElement, type: string, quality?: number) {
-  return new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob((blob) => {
-      if (blob) {
-        resolve(blob);
-        return;
-      }
-
-      reject(new Error("图片导出失败，请换一张图片重试。"));
-    }, type, quality);
-  });
-}
-
-async function createStandardIdPhotoBlob(source: string, spec: IdPhotoSpec) {
-  const imageFile = await createImageFileFromSource(source);
-  const image = await loadImageElement(imageFile);
-  const canvas = document.createElement("canvas");
-  const context = canvas.getContext("2d");
-
-  if (!context) throw new Error("当前浏览器不支持证件照尺寸处理。");
-
-  canvas.width = spec.width;
-  canvas.height = spec.height;
-  context.imageSmoothingEnabled = true;
-  context.imageSmoothingQuality = "high";
-
-  const scale = Math.max(spec.width / image.naturalWidth, spec.height / image.naturalHeight);
-  const width = image.naturalWidth * scale;
-  const height = image.naturalHeight * scale;
-  context.drawImage(image, (spec.width - width) / 2, (spec.height - height) / 2, width, height);
-
-  return canvasToBlob(canvas, "image/png");
-}
-
-function isNearWhiteBorderPixel(data: Uint8ClampedArray, index: number) {
-  const alpha = data[index + 3];
-  if (alpha < 16) return true;
-
-  const red = data[index];
-  const green = data[index + 1];
-  const blue = data[index + 2];
-  const maxChannel = Math.max(red, green, blue);
-  const minChannel = Math.min(red, green, blue);
-  const chroma = maxChannel - minChannel;
-  const luma = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
-
-  return luma >= BORDER_WHITE_LUMA && chroma <= BORDER_WHITE_CHROMA;
-}
-
-function findLargestContentRange(activity: boolean[]) {
-  let bestStart = 0;
-  let bestEnd = 0;
-  let currentStart = -1;
-  let lastActive = -1;
-
-  const commitCurrentRange = () => {
-    if (currentStart >= 0 && lastActive + 1 - currentStart > bestEnd - bestStart) {
-      bestStart = currentStart;
-      bestEnd = lastActive + 1;
-    }
-    currentStart = -1;
-    lastActive = -1;
-  };
-
-  activity.forEach((isActive, index) => {
-    if (isActive) {
-      if (currentStart < 0) currentStart = index;
-      lastActive = index;
-      return;
-    }
-
-    if (currentStart >= 0 && index - lastActive > BORDER_MAX_INACTIVE_GAP) {
-      commitCurrentRange();
-    }
-  });
-  commitCurrentRange();
-
-  return bestEnd > bestStart ? { start: bestStart, end: bestEnd } : null;
-}
-
-function getNonWhiteActivity(data: Uint8ClampedArray, width: number, height: number, isRow: boolean, start: number, end: number) {
-  const activity: boolean[] = [];
-
-  for (let outer = 0; outer < (isRow ? height : width); outer += 1) {
-    let samples = 0;
-    let contentPixels = 0;
-
-    for (let inner = start; inner < end; inner += 2) {
-      const x = isRow ? inner : outer;
-      const y = isRow ? outer : inner;
-      const index = (y * width + x) * 4;
-      samples += 1;
-      if (!isNearWhiteBorderPixel(data, index)) contentPixels += 1;
-    }
-
-    activity.push(samples > 0 && contentPixels / samples >= BORDER_ACTIVE_RATIO);
-  }
-
-  return activity;
-}
-
-function findBorderContentBounds(imageData: ImageData) {
-  const { data, width, height } = imageData;
-  const rows = findLargestContentRange(getNonWhiteActivity(data, width, height, true, 0, width));
-  if (!rows) return null;
-
-  const columns = findLargestContentRange(getNonWhiteActivity(data, width, height, false, rows.start, rows.end));
-  if (!columns) return null;
-
-  return {
-    x: columns.start,
-    y: rows.start,
-    width: columns.end - columns.start,
-    height: rows.end - rows.start,
-  };
-}
-
-async function createBorderlessImageBlob(file: File): Promise<BorderTrimResult> {
-  const image = await loadImageElement(file);
-  const analysisScale = Math.min(1, BORDER_ANALYSIS_MAX_DIMENSION / Math.max(image.naturalWidth, image.naturalHeight));
-  const analysisCanvas = document.createElement("canvas");
-  const analysisContext = analysisCanvas.getContext("2d", { willReadFrequently: true });
-
-  if (!analysisContext) throw new Error("当前浏览器不支持图片边框识别。");
-
-  analysisCanvas.width = Math.max(1, Math.round(image.naturalWidth * analysisScale));
-  analysisCanvas.height = Math.max(1, Math.round(image.naturalHeight * analysisScale));
-  analysisContext.drawImage(image, 0, 0, analysisCanvas.width, analysisCanvas.height);
-  const detectedBounds = findBorderContentBounds(analysisContext.getImageData(0, 0, analysisCanvas.width, analysisCanvas.height));
-
-  if (!detectedBounds) throw new Error("未识别到可裁切的图片内容。");
-
-  const sourceX = Math.max(0, Math.floor(detectedBounds.x / analysisScale));
-  const sourceY = Math.max(0, Math.floor(detectedBounds.y / analysisScale));
-  const sourceRight = Math.min(image.naturalWidth, Math.ceil((detectedBounds.x + detectedBounds.width) / analysisScale));
-  const sourceBottom = Math.min(image.naturalHeight, Math.ceil((detectedBounds.y + detectedBounds.height) / analysisScale));
-  const sourceWidth = Math.max(1, sourceRight - sourceX);
-  const sourceHeight = Math.max(1, sourceBottom - sourceY);
-  const wasTrimmed = sourceX > 2 || sourceY > 2 || sourceRight < image.naturalWidth - 2 || sourceBottom < image.naturalHeight - 2;
-  const outputCanvas = document.createElement("canvas");
-  const outputContext = outputCanvas.getContext("2d");
-
-  if (!outputContext) throw new Error("当前浏览器不支持图片裁切。");
-
-  outputCanvas.width = sourceWidth;
-  outputCanvas.height = sourceHeight;
-  outputContext.drawImage(image, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, sourceWidth, sourceHeight);
-  const outputType = getCompressionMimeType(file);
-
-  return {
-    blob: await canvasToBlob(outputCanvas, outputType, outputType === "image/png" ? undefined : 0.96),
-    wasTrimmed,
-  };
-}
-
-function applyTransparentMatte(imageData: ImageData) {
-  const { data } = imageData;
-
-  for (let index = 0; index < data.length; index += 4) {
-    const red = data[index];
-    const green = data[index + 1];
-    const blue = data[index + 2];
-    const existingAlpha = data[index + 3] / 255;
-    const maxChannel = Math.max(red, green, blue);
-    const minChannel = Math.min(red, green, blue);
-    const chroma = maxChannel - minChannel;
-    const luma = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
-    const inkFromDark = Math.max(0, Math.min(1, (248 - luma) / 118));
-    const inkFromColor = Math.max(0, Math.min(1, (chroma - 9) / 42));
-    let alpha = Math.max(inkFromDark, inkFromColor);
-
-    if (luma > 236 && chroma < 14) {
-      alpha = 0;
-    }
-
-    if (luma < 170 || chroma > 72) {
-      alpha = 1;
-    }
-
-    data[index + 3] = Math.round(Math.min(existingAlpha, Math.max(0, Math.min(1, alpha ** 0.82))) * 255);
-  }
-}
-
-async function createTransparentPngBlob(file: File) {
-  const image = await loadImageElement(file);
-  const canvas = document.createElement("canvas");
-  const context = canvas.getContext("2d", { willReadFrequently: true });
-
-  if (!context) {
-    throw new Error("当前浏览器不支持图片透明处理。");
-  }
-
-  canvas.width = image.naturalWidth;
-  canvas.height = image.naturalHeight;
-  context.drawImage(image, 0, 0);
-
-  const imageData = context.getImageData(0, 0, canvas.width, canvas.height);
-  applyTransparentMatte(imageData);
-  context.putImageData(imageData, 0, 0);
-
-  return canvasToBlob(canvas, "image/png");
-}
-
-function getCompressionMimeType(file: File) {
-  return file.type === "image/png" ? "image/png" : file.type === "image/webp" ? "image/webp" : "image/jpeg";
-}
-
-async function createCompressedImageBlob(file: File, targetBytes: number): Promise<CompressedImageResult> {
-  const image = await loadImageElement(file);
-  const outputType = getCompressionMimeType(file);
-  const canvas = document.createElement("canvas");
-  const context = canvas.getContext("2d");
-
-  if (!context) {
-    throw new Error("当前浏览器不支持图片压缩。");
-  }
-
-  const initialScale = Math.min(1, MAX_COMPRESSION_DIMENSION / Math.max(image.naturalWidth, image.naturalHeight));
-  let width = Math.max(1, Math.round(image.naturalWidth * initialScale));
-  let height = Math.max(1, Math.round(image.naturalHeight * initialScale));
-  let quality = 0.92;
-  let smallestBlob: Blob | null = null;
-
-  for (let attempt = 0; attempt < 16; attempt += 1) {
-    canvas.width = width;
-    canvas.height = height;
-    context.clearRect(0, 0, width, height);
-    context.drawImage(image, 0, 0, width, height);
-
-    const blob = await canvasToBlob(canvas, outputType, outputType === "image/png" ? undefined : quality);
-    if (!smallestBlob || blob.size < smallestBlob.size) smallestBlob = blob;
-    if (blob.size <= targetBytes) return { blob, reachedTarget: true };
-
-    if (outputType !== "image/png" && quality > 0.5) {
-      quality = Math.max(0.5, quality - 0.08);
-      continue;
-    }
-
-    const targetScale = Math.max(0.58, Math.min(0.86, Math.sqrt(targetBytes / blob.size) * 0.94));
-    const minimumScale = Math.min(1, 320 / Math.max(width, height));
-    const scale = Math.max(minimumScale, targetScale);
-    const nextWidth = Math.max(1, Math.round(width * scale));
-    const nextHeight = Math.max(1, Math.round(height * scale));
-
-    if (nextWidth === width && nextHeight === height) break;
-    width = nextWidth;
-    height = nextHeight;
-    quality = 0.92;
-  }
-
-  if (!smallestBlob) throw new Error("图片压缩失败，请换一张图片重试。");
-  return { blob: smallestBlob, reachedTarget: false };
-}
-
-async function createPdfImageOutput(file: File, onProgress: (pageNumber: number, pageCount: number) => void): Promise<PdfImageOutput> {
-  const [{ getDocument, JSZip }, fileData] = await Promise.all([
-    loadPdfImageTools(),
-    file.arrayBuffer(),
-  ]);
-  const loadingTask = getDocument({ data: new Uint8Array(fileData) });
-  const pdfDocument = await loadingTask.promise;
-  const pageCount = pdfDocument.numPages;
-  const zip = new JSZip();
-  let firstPageBlob: Blob | null = null;
-
-  try {
-    for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
-      onProgress(pageNumber, pageCount);
-      const page = await pdfDocument.getPage(pageNumber);
-      const initialViewport = page.getViewport({ scale: PDF_RENDER_SCALE });
-      const scale = Math.min(1, PDF_RENDER_MAX_DIMENSION / Math.max(initialViewport.width, initialViewport.height));
-      const viewport = page.getViewport({ scale: PDF_RENDER_SCALE * scale });
-      const canvas = document.createElement("canvas");
-      const context = canvas.getContext("2d");
-
-      if (!context) throw new Error("当前浏览器不支持 PDF 页面渲染。");
-
-      canvas.width = Math.ceil(viewport.width);
-      canvas.height = Math.ceil(viewport.height);
-      await page.render({ canvas, canvasContext: context, viewport }).promise;
-      const pageBlob = await canvasToBlob(canvas, "image/png");
-      if (!firstPageBlob) firstPageBlob = pageBlob;
-      zip.file(createPdfPageImageName(file.name, pageNumber), pageBlob);
-      canvas.width = 1;
-      canvas.height = 1;
-      page.cleanup();
-    }
-  } finally {
-    await loadingTask.destroy();
-  }
-
-  if (!firstPageBlob) throw new Error("PDF 中没有可转换的页面。");
-
-  const previewUrl = URL.createObjectURL(firstPageBlob);
-  if (pageCount === 1) {
-    return {
-      name: createPdfPageImageName(file.name, 1),
-      downloadUrl: previewUrl,
-      previewUrl,
-      size: firstPageBlob.size,
-      pageCount: 1,
-      isArchive: false,
-    };
-  }
-
-  const archiveBlob = await zip.generateAsync({ type: "blob", compression: "DEFLATE", compressionOptions: { level: 6 } });
-  return {
-    name: `${getFileBaseName(file.name)}-images.zip`,
-    downloadUrl: URL.createObjectURL(archiveBlob),
-    previewUrl,
-    size: archiveBlob.size,
-    pageCount,
-    isArchive: true,
-  };
-}
-
-async function createPdfFromImages(files: File[]) {
-  const [firstImage, jsPDF] = await Promise.all([
-    loadImageElement(files[0]),
-    loadPdfWriter(),
-  ]);
-  const pdf = new jsPDF({
-    unit: "pt",
-    format: "a4",
-    orientation: firstImage.naturalWidth > firstImage.naturalHeight ? "landscape" : "portrait",
-    compress: true,
-  });
-
-  for (let index = 0; index < files.length; index += 1) {
-    const image = index === 0 ? firstImage : await loadImageElement(files[index]);
-    const imageScale = Math.min(1, MAX_COMPRESSION_DIMENSION / Math.max(image.naturalWidth, image.naturalHeight));
-    const width = Math.max(1, Math.round(image.naturalWidth * imageScale));
-    const height = Math.max(1, Math.round(image.naturalHeight * imageScale));
-    const orientation = width > height ? "landscape" : "portrait";
-
-    if (index > 0) pdf.addPage("a4", orientation);
-    if (index === 0) pdf.setPage(1);
-
-    const pageWidth = pdf.internal.pageSize.getWidth();
-    const pageHeight = pdf.internal.pageSize.getHeight();
-    const margin = 36;
-    const canvas = document.createElement("canvas");
-    const context = canvas.getContext("2d");
-    if (!context) throw new Error("当前浏览器不支持图片转 PDF。");
-
-    canvas.width = width;
-    canvas.height = height;
-    context.fillStyle = "#ffffff";
-    context.fillRect(0, 0, width, height);
-    context.drawImage(image, 0, 0, width, height);
-    const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
-    const drawScale = Math.min((pageWidth - margin * 2) / width, (pageHeight - margin * 2) / height);
-    const drawWidth = width * drawScale;
-    const drawHeight = height * drawScale;
-    pdf.addImage(dataUrl, "JPEG", (pageWidth - drawWidth) / 2, (pageHeight - drawHeight) / 2, drawWidth, drawHeight, undefined, "FAST");
-    canvas.width = 1;
-    canvas.height = 1;
-  }
-
-  return pdf.output("blob");
-}
-
-// 后端返回标准 SSE 文本流；这里按空行切块并还原 event/data。
-async function parseSseStream(
-  response: Response,
-  onMessage: (message: SseMessage) => void,
-  signal: AbortSignal,
-) {
-  if (!response.body) throw new Error("服务器没有返回可读取的响应流。");
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-
-  const emit = (rawEvent: string) => {
-    const lines = rawEvent.split(/\r?\n/);
-    let event = "message";
-    const dataLines: string[] = [];
-
-    for (const line of lines) {
-      if (!line || line.startsWith(":")) continue;
-      const separator = line.indexOf(":");
-      const field = separator === -1 ? line : line.slice(0, separator);
-      let value = separator === -1 ? "" : line.slice(separator + 1);
-      if (value.startsWith(" ")) value = value.slice(1);
-      if (field === "event") event = value;
-      if (field === "data") dataLines.push(value);
-    }
-
-    if (dataLines.length || event !== "message") onMessage({ event, data: dataLines.join("\n") });
-  };
-
-  try {
-    while (true) {
-      if (signal.aborted) throw new DOMException("Request aborted", "AbortError");
-      const { value, done } = await reader.read();
-      buffer += decoder.decode(value ?? new Uint8Array(), { stream: !done });
-
-      let boundary = buffer.search(/\r?\n\r?\n/);
-      while (boundary !== -1) {
-        const rawEvent = buffer.slice(0, boundary);
-        const match = buffer.match(/\r?\n\r?\n/);
-        buffer = buffer.slice((match?.index ?? boundary) + (match?.[0].length ?? 2));
-        emit(rawEvent);
-        boundary = buffer.search(/\r?\n\r?\n/);
-      }
-
-      if (done) break;
-    }
-
-    if (buffer.trim()) emit(buffer);
-  } finally {
-    reader.releaseLock();
-  }
 }
 
 export default function App() {
@@ -900,11 +107,10 @@ export default function App() {
   const [refinementPrompt, setRefinementPrompt] = useState("");
   const [images, setImages] = useState<ImageFile[]>([]);
   const [size, setSize] = useState(DEFAULT_IMAGE_SIZE);
-  const [model, setModel] = useState("");
-  const [modelOptions, setModelOptions] = useState<string[]>([]);
-  const [modelCatalogStatus, setModelCatalogStatus] = useState<"loading" | "ready" | "error">("loading");
-  const [modelCatalogMessage, setModelCatalogMessage] = useState("");
-  const [modelCatalogReloadKey, setModelCatalogReloadKey] = useState(0);
+  const {
+    model, setModel, models: modelOptions, status: modelCatalogStatus,
+    modelError: modelCatalogMessage, maxReferenceImages, reloadModels,
+  } = useImageModels();
   const [validationMessage, setValidationMessage] = useState("");
   const [refinementMessage, setRefinementMessage] = useState("");
   const [state, setState] = useState<GenerationState>("idle");
@@ -968,7 +174,6 @@ export default function App() {
   const pdfImagePreviewUrlRef = useRef<string | null>(null);
   const pdfImageDownloadUrlRef = useRef<string | null>(null);
   const imagePdfOutputUrlRef = useRef<string | null>(null);
-  const historyRequestRef = useRef({ prompt: "", size: DEFAULT_IMAGE_SIZE, hasStoredImage: false });
   const lightboxPointersRef = useRef(new Map<number, { x: number; y: number }>());
   const lightboxPinchRef = useRef<{ distance: number; zoom: number } | null>(null);
   const lightboxPanRef = useRef<{ x: number; y: number; pan: { x: number; y: number } } | null>(null);
@@ -1029,41 +234,6 @@ export default function App() {
   useEffect(() => {
     pdfImagesRef.current = pdfImages;
   }, [pdfImages]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    let isMounted = true;
-
-    setModelCatalogStatus("loading");
-    setModelCatalogMessage("");
-
-    void fetch(IMAGE_MODELS_ENDPOINT, {
-      headers: { Accept: "application/json" },
-      signal: controller.signal,
-    })
-      .then(async (response) => {
-        if (!response.ok) throw new Error(`获取可用模型失败：HTTP ${response.status}`);
-        return parseImageModelCatalog(await response.json());
-      })
-      .then((catalog) => {
-        if (!isMounted) return;
-        setModelOptions(catalog.models);
-        setModel((current) => (catalog.models.includes(current) ? current : catalog.defaultModel));
-        setModelCatalogStatus("ready");
-      })
-      .catch((error) => {
-        if (!isMounted || controller.signal.aborted) return;
-        setModelOptions([]);
-        setModel("");
-        setModelCatalogStatus("error");
-        setModelCatalogMessage(error instanceof Error ? error.message : "获取可用模型失败。");
-      });
-
-    return () => {
-      isMounted = false;
-      controller.abort();
-    };
-  }, [modelCatalogReloadKey]);
 
   useEffect(() => {
     let isMounted = true;
@@ -1181,8 +351,8 @@ export default function App() {
         messages.push(`${file.name} 超过 20MB。`);
         return;
       }
-      if (nextCount >= MAX_REFERENCE_IMAGES) {
-        messages.push(`最多添加 ${MAX_REFERENCE_IMAGES} 张参考图。`);
+      if (nextCount >= maxReferenceImages) {
+        messages.push(`最多添加 ${maxReferenceImages} 张参考图。`);
         return;
       }
       if (nextTotalSize + file.size > MAX_REFERENCE_TOTAL_SIZE) {
@@ -1283,40 +453,14 @@ export default function App() {
         body: createImageFormData(createIdPhotoPrompt(spec, background), "auto", model, [sourceFile]),
         signal: controller.signal,
       });
-      const contentType = response.headers.get("content-type") ?? "";
-      if (!contentType.includes("text/event-stream")) {
-        const message = await response.text();
-        throw new Error(message || `证件照请求失败：HTTP ${response.status}`);
-      }
-
-      let generatedImage: string | null = null;
-      let streamError: GenerationError | null = null;
-      await parseSseStream(
-        response,
-        (message) => {
-          const payload = extractPayload(message.data);
-          if (message.event === "status" || message.event === "heartbeat") {
-            setIdPhotoMessage(getTextFromPayload(payload, ["status", "message", "detail"]) || "正在生成证件照…");
-            return;
-          }
-          if (message.event === "partial_image") {
-            const image = getImageFromPayload(payload);
-            if (image) setIdPhotoPartial(image);
-            setIdPhotoMessage("已收到阶段性预览，正在生成最终证件照…");
-            return;
-          }
-          if (message.event === "final_image" || message.event === "done") {
-            const image = getImageFromPayload(payload);
-            if (image) generatedImage = image;
-            return;
-          }
-          if (message.event === "error") streamError = getGenerationErrorFromPayload(payload);
+      const generatedImage = await readImageStream(response, {
+        signal: controller.signal,
+        onStatus: setIdPhotoMessage,
+        onPartial(image) {
+          setIdPhotoPartial(image);
+          setIdPhotoMessage("已收到阶段性预览，正在生成最终证件照…");
         },
-        controller.signal,
-      );
-
-      if (streamError) throw new Error(streamError.detail || streamError.message);
-      if (!generatedImage) throw new Error("图片服务未返回证件照结果。");
+      });
 
       const outputBlob = await createStandardIdPhotoBlob(generatedImage, spec);
       const outputUrl = URL.createObjectURL(outputBlob);
@@ -1333,7 +477,7 @@ export default function App() {
       if (controller.signal.aborted) {
         setIdPhotoMessage("已取消证件照生成。");
       } else {
-        setIdPhotoMessage(error instanceof Error ? error.message : "证件照生成失败。请更换正面清晰的原图后重试。");
+        setIdPhotoMessage(imageErrorMessage(error, "证件照生成失败。请更换正面清晰的原图后重试。"));
       }
     } finally {
       if (idPhotoAbortRef.current === controller) idPhotoAbortRef.current = null;
@@ -1624,15 +768,12 @@ export default function App() {
     }
   };
 
-  const recordFinalImage = (image: string) => {
-    if (historyRequestRef.current.hasStoredImage) return;
-
-    historyRequestRef.current.hasStoredImage = true;
+  const recordFinalImage = (image: string, historyPrompt: string) => {
     const entry: GenerationHistoryEntry = {
       id: crypto.randomUUID(),
       image,
-      prompt: historyRequestRef.current.prompt,
-      size: historyRequestRef.current.size,
+      prompt: historyPrompt,
+      size,
       createdAt: Date.now(),
     };
 
@@ -1774,59 +915,6 @@ export default function App() {
   };
 
   // 后端只暴露少量事件，前端在这里集中更新状态和图片预览。
-  const handleSseMessage = (message: SseMessage): SseMessageResult => {
-    const payload = extractPayload(message.data);
-
-    if (message.event === "status") {
-      setStatus(getTextFromPayload(payload, ["status", "message", "detail"]) || "图片生成状态已更新。");
-      return {};
-    }
-
-    if (message.event === "heartbeat") {
-      setHeartbeatAt(new Date().toLocaleTimeString());
-      setStatus((current) => current || "任务仍在运行，正在等待模型返回结果。");
-      return {};
-    }
-
-    if (message.event === "partial_image") {
-      const image = getImageFromPayload(payload);
-      if (image) setPartialImage(image);
-      setStatus("已收到阶段性预览，继续等待最终图片。");
-      return {};
-    }
-
-    if (message.event === "final_image") {
-      const image = getImageFromPayload(payload);
-      if (image) {
-        setFinalImage(image);
-        recordFinalImage(image);
-      }
-      setStatus("最终图片已返回。正在完成任务…");
-      return { successfulImage: Boolean(image) };
-    }
-
-    if (message.event === "done") {
-      const image = getImageFromPayload(payload);
-      if (image) {
-        setFinalImage(image);
-        recordFinalImage(image);
-      }
-      setStatus("生成完成，可以保存结果或再次尝试。");
-      setState("success");
-      return { successfulImage: Boolean(image) };
-    }
-
-    if (message.event === "error") {
-      const nextError = getGenerationErrorFromPayload(payload);
-      setGenerationError(nextError);
-      setStatus(nextError.retryable ? "图片服务暂时繁忙，请稍后重试。" : "生成失败，请检查输入后重试。");
-      setState("error");
-      return { generationError: nextError };
-    }
-
-    return {};
-  };
-
   const cancelGeneration = () => {
     abortRef.current?.abort();
     abortRef.current = null;
@@ -1849,7 +937,6 @@ export default function App() {
     setRefinementMessage("");
     setResultActionMessage("");
     setStatus(initialStatus);
-    historyRequestRef.current = { prompt: historyPrompt, size, hasStoredImage: false };
 
     try {
       const response = await fetch(API_ENDPOINT, {
@@ -1858,49 +945,29 @@ export default function App() {
         signal: controller.signal,
       });
 
-      const contentType = response.headers.get("content-type") ?? "";
-      if (contentType.includes("text/event-stream")) {
-        let sawSuccessfulFinalOrDoneImage = false;
-        let bestSseError: GenerationError | null = null;
-
-        await parseSseStream(
-          response,
-          (message) => {
-            const result = handleSseMessage(message);
-            if (result.successfulImage) sawSuccessfulFinalOrDoneImage = true;
-            if (result.generationError) bestSseError = result.generationError;
-          },
-          controller.signal,
-        );
-
-        if (!sawSuccessfulFinalOrDoneImage) {
-          if (bestSseError) return false;
-          throw new Error("图片生成流连接失败");
-        }
-
-        setState((current) => (current === "generating" ? "success" : current));
-        setStatus((current) => current || "响应流已结束。");
-        return true;
-      }
-
-      if (!response.ok) {
-        const text = await response.text();
-        throw new Error(text || `请求失败：HTTP ${response.status}`);
-      }
-
+      const image = await readImageStream(response, {
+        signal: controller.signal,
+        onStatus: setStatus,
+        onHeartbeat: () => setHeartbeatAt(new Date().toLocaleTimeString()),
+        onPartial(preview) {
+          setPartialImage(preview);
+          setStatus("已收到阶段性预览，继续等待最终图片。");
+        },
+      });
+      if (controller.signal.aborted) return false;
+      setFinalImage(image);
+      recordFinalImage(image, historyPrompt);
       setState("success");
-      setStatus("请求完成，但服务器没有返回 SSE 图片事件。");
+      setStatus("生成完成，可以保存结果或再次尝试。");
       return true;
     } catch (error) {
-      if (controller.signal.aborted) {
-        setState("cancelled");
-        setStatus("已取消当前请求。你可以随时重新生成。");
-        return false;
-      }
-      const message = error instanceof Error ? error.message : "未知错误";
+      // 取消后旧请求的回调不能覆盖下一次生成的状态。
+      if (controller.signal.aborted) return false;
+      const nextError: GenerationError = error instanceof ImageStreamError
+        ? error : { message: error instanceof Error ? error.message : "图片生成失败" };
       setState("error");
-      setStatus("生成失败，请检查输入或稍后重试。");
-      setGenerationError({ message });
+      setGenerationError(nextError);
+      setStatus(nextError.retryable ? "图片服务暂时繁忙，请稍后重试。" : "生成失败，请检查输入后重试。");
       return false;
     } finally {
       if (abortRef.current === controller) abortRef.current = null;
@@ -1972,7 +1039,7 @@ export default function App() {
     Boolean(model) &&
     modelCatalogStatus === "ready" &&
     !isGenerating;
-  const isToolsPage = location.pathname === "/tools";
+  const isToolsPage = location.pathname.replace(/\/+$/, "") === "/tools";
   const adjustLightboxZoom = (amount: number) => {
     updateLightboxZoom(lightboxZoomValueRef.current + amount);
   };
@@ -2053,7 +1120,7 @@ export default function App() {
               <span>01</span>
               <div>
                 <h2>配置输入</h2>
-                <p>最多 4 张参考图，每张 20MB，合计不超过 40MB。</p>
+                <p>最多 {maxReferenceImages} 张参考图，每张 20MB，合计不超过 40MB。</p>
               </div>
             </div>
 
@@ -2096,7 +1163,7 @@ export default function App() {
                 <button
                   className="secondary-button"
                   type="button"
-                  onClick={() => setModelCatalogReloadKey((key) => key + 1)}
+                  onClick={reloadModels}
                 >
                   重试
                 </button>
@@ -2117,7 +1184,7 @@ export default function App() {
             <label className={`upload-zone ${isGenerating ? "is-disabled" : ""}`} htmlFor="images">
               <input id="images" type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={handleFiles} disabled={isGenerating} />
               <span>可选：上传或粘贴参考图</span>
-              <strong>不上传直接生成 · 最多 4 张 / 单张 20MB / 合计 40MB</strong>
+              <strong>不上传直接生成 · 最多 {maxReferenceImages} 张 / 单张 20MB / 合计 40MB</strong>
             </label>
             {validationMessage && <p className="validation-message" aria-live="polite">{validationMessage}</p>}
 

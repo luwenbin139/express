@@ -1,7 +1,8 @@
+import { imageErrorMessage, readImageStream } from './image-stream.mjs';
 import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { editCanvasGeometry, modelResultCrop, isValidQuad, landmarkReport, rectangleQuad, validateProject } from './english-refinement.mjs';
-import { canvas, context, downloadBlob, fileData, loadDraft, loadImage, maskBounds, newProject, normalizedImage, pngBlob, readImageStream, regionalLayer, renderProject, saveDraft, upstreamMask } from './english-refinement-canvas';
+import { canvas, context, downloadBlob, fileData, loadDraft, loadImage, maskBounds, newProject, normalizedImage, pngBlob, regionalLayer, renderProject, saveDraft, upstreamMask } from './english-refinement-canvas';
 import type { Layer, Point, Project } from './english-refinement-canvas';
 import './english-refinement.css';
 
@@ -46,7 +47,7 @@ export default function EnglishRefinement({ result, original, references, model,
     if (previous) setUndoStack(items => [...items.slice(-11), { project: previous, label }]);
     setRedoStack([]); update(next);
   };
-  const fail = (reason: unknown) => setError(reason instanceof Error ? reason.message : '操作失败');
+  const fail = (reason: unknown) => setError(imageErrorMessage(reason, '操作失败'));
   const work = async (action: () => Promise<void>) => {
     setBusy(true); setError(''); try { await action(); } catch (reason) { fail(reason); } finally { setBusy(false); }
   };
@@ -169,7 +170,7 @@ export default function EnglishRefinement({ result, original, references, model,
     const controller=new AbortController();abort.current=controller;setMessage('正在提交局部精修…');
     try{
       const response=await fetch('/api/english/refine-image-stream',{method:'POST',body:data,signal:controller.signal});
-      const image=await loadImage(await readImageStream(response,setMessage,controller.signal));if(controller.signal.aborted)return;
+      const image=await loadImage(await readImageStream(response, { onStatus: setMessage, signal: controller.signal }));if(controller.signal.aborted)return;
       const crop=modelResultCrop(geometry,image.naturalWidth,image.naturalHeight);
       if(current.current!==sourceProject)throw new Error('请求期间工程已变化，未覆盖当前工程');
       const full=canvas(project.width,project.height);context(full).drawImage(image,crop.x,crop.y,crop.width,crop.height,0,0,project.width,project.height);addLayer(regionalLayer(full,selection,`AI修正 ${project.layers.length}`,true),'局部AI修正');resetSelection();setMessage('局部结果已合成；选区外由本地合成保留，请检查选区内细节。');

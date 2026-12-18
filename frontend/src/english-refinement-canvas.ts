@@ -120,26 +120,6 @@ export function downloadBlob(blob: Blob, filename: string) {
 export async function pngBlob(image: HTMLCanvasElement): Promise<Blob> {
   return new Promise((resolve,reject)=>image.toBlob(blob=>blob?resolve(blob):reject(new Error('PNG 导出失败')),'image/png'));
 }
-export async function readImageStream(response: Response, onStatus: (text: string)=>void, signal: AbortSignal) {
-  if (!response.ok || !response.headers.get('content-type')?.includes('text/event-stream')) {
-    let message=`请求失败（${response.status}）`; try { const body=await response.json(); message=body.message||message; } catch { /* keep status */ } throw new Error(message);
-  }
-  if (!response.body) throw new Error('服务未返回图片流');
-  const reader=response.body.getReader(), decoder=new TextDecoder(); let buffer='', result='', error='';
-  const handle=(block:string)=>{
-    const lines=block.split(/\r?\n/), event=lines.find(line=>line.startsWith('event:'))?.slice(6).trim();
-    const raw=lines.filter(line=>line.startsWith('data:')).map(line=>line.slice(5).trimStart()).join('\n'); if(!raw)return;
-    let data;try{data=JSON.parse(raw);}catch{return;}
-    if((event==='final_image'||event==='done')&&data.image)result=/^(data:|https?:|blob:)/.test(data.image)?data.image:`data:image/png;base64,${data.image}`;
-    if(event==='error')error=[data.message,data.detail,data.requestId?`请求 ID：${data.requestId}`:''].filter(Boolean).join(' ');
-    if((event==='status'||event==='heartbeat')&&data.message)onStatus(data.message);
-  };
-  try {
-    while(true){if(signal.aborted)throw new DOMException('已取消','AbortError');const {value,done}=await reader.read();buffer+=decoder.decode(value,{stream:!done});let match;while((match=/\r?\n\r?\n/.exec(buffer))){handle(buffer.slice(0,match.index));buffer=buffer.slice(match.index+match[0].length);}if(done)break;}
-    if(buffer.trim())handle(buffer);if(error)throw new Error(error);if(!result)throw new Error('图片服务未返回最终结果');return result;
-  } finally {reader.releaseLock();}
-}
-
 function database(): Promise<IDBDatabase> {
   return new Promise((resolve,reject)=>{const request=indexedDB.open('english-refinement',1);request.onupgradeneeded=()=>request.result.createObjectStore('projects');request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});
 }

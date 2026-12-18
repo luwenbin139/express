@@ -1,3 +1,5 @@
+import { useImageModels } from './useImageModels';
+import { imageErrorMessage } from './image-stream.mjs';
 import AppNavigation from './AppNavigation';
 import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
@@ -29,7 +31,7 @@ export default function ImageEditor() {
   const [tool, setTool] = useState<Tool>('select'), [brush, setBrush] = useState(32), [zoom, setZoom] = useState(1);
   const [processing, setProcessing] = useState(false), [modelProcessing, setModelProcessing] = useState(false);
   const aiAbort = useRef<AbortController | null>(null);
-  const [models, setModels] = useState<string[]>([]), [model, setModel] = useState(''), [modelError, setModelError] = useState(''), [catalogAttempt, setCatalogAttempt] = useState(0);
+  const { models, model, setModel, modelError, reloadModels } = useImageModels();
   const [instruction, setInstruction] = useState('');
   const [busy, setBusy] = useState(false), [message, setMessage] = useState('导入一张成品图，开始擦字、改字或抠图。'), [error, setError] = useState('');
   const [color, setColor] = useState('#ffffff'), [hasMask, setHasMask] = useState(false), [style, setStyle] = useState<TextStyle>(DEFAULT_TEXT);
@@ -92,22 +94,10 @@ export default function ImageEditor() {
     window.addEventListener('beforeunload', warn); return () => window.removeEventListener('beforeunload', warn);
   }, []);
 
-  useEffect(() => {
-    const controller = new AbortController(); setModelError('');
-    fetch('/api/image-models', { signal: controller.signal }).then(async response => {
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.message || '无法获取模型列表');
-      const list = Array.isArray(data.models) ? [...new Set<string>(data.models.filter((item: unknown) => typeof item === 'string' && item.trim()))] : [];
-      if (!list.length) throw new Error('服务端未返回可用图片模型，请检查服务配置');
-      setModels(list); setModel(value => list.includes(value) ? value : list.includes(data.defaultModel) ? data.defaultModel : list[0]);
-    }).catch(reason => { if (!controller.signal.aborted) setModelError(reason instanceof Error ? reason.message : '无法获取模型列表'); });
-    return () => controller.abort();
-  }, [catalogAttempt]);
-
   const work = async (action: () => Promise<void>) => {
     if (locked.current) return; locked.current = true; setBusy(true); setError('');
     if (editor.current) { editor.current.discardActiveObject(); editor.current.getObjects().forEach(item => { item.selectable = false; item.evented = false; }); editor.current.requestRenderAll(); }
-    try { await action(); } catch (reason) { if (alive.current) setError(reason instanceof Error ? reason.message : '图片处理失败'); }
+    try { await action(); } catch (reason) { if (alive.current) setError(imageErrorMessage(reason, '图片处理失败')); }
     finally {
       locked.current = false;
       if (alive.current) { setBusy(false); refresh(); }
@@ -303,7 +293,7 @@ export default function ImageEditor() {
           <button className="ie-full ie-region-button" disabled={!size || busy} aria-pressed={tool === 'region'} onClick={() => { clearMask(); setTool('region'); setMessage('在画布上拖出矩形选区，再填写要求并生成。'); }}>▣ 框选修改区域</button>
           <p className="ie-hint">拖动框选橙色区域，模型将看到当前可见画面；返回结果只覆盖选区，保留其他区域和已有图层。</p>
           <div className="ie-field"><label htmlFor="ie-model">图片模型</label><select id="ie-model" value={model} disabled={busy || !models.length} onChange={event => setModel(event.target.value)}>{!models.length && <option value="">{modelError ? '模型列表获取失败' : '正在加载模型…'}</option>}{models.map(item => <option key={item} value={item}>{item}</option>)}</select></div>
-          {modelError && <div className="ie-model-error" role="alert">{modelError}<button disabled={busy} onClick={() => setCatalogAttempt(value => value + 1)}>重新加载模型</button></div>}
+          {modelError && <div className="ie-model-error" role="alert">{modelError}<button disabled={busy} onClick={reloadModels}>重新加载模型</button></div>}
           <div className="ie-field"><label htmlFor="ie-instruction">局部修改要求</label><textarea id="ie-instruction" rows={4} maxLength={10000} value={instruction} disabled={busy} onChange={event => setInstruction(event.target.value)} placeholder="例如：把选区中的红色衣服改成蓝色，保留纹理和光影。" /></div>
           <div className="ie-inline-actions"><button disabled={!hasMask || busy} onClick={clearMask}>清除选区</button><span className="ie-selection-status">{hasMask ? '已选中区域' : '尚未选择区域'}</span></div>
           <button className="ie-primary ie-full" disabled={!size || !hasMask || !instruction.trim() || !model || busy} onClick={refineRegion}>生成并覆盖选区</button>

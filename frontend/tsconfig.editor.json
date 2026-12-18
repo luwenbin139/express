@@ -1,4 +1,0 @@
-{
-  "extends": "./tsconfig.refinement.json",
-  "include": ["src/ImageEditor.tsx", "src/editor-processing.ts", "src/editor-worker.ts", "src/editor-image.mjs"]
-}

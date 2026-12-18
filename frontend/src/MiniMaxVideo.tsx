@@ -8,6 +8,7 @@ type Task = {
   id: string; status: Status; message: string; model: string; prompt: string;
   duration: number; resolution: string; aspectRatio: string; hasReference: boolean;
   createdAt: number; updatedAt: number; videoUrl?: string; output?: string;
+  videoStorage?: 'saving' | 'saved' | 'failed'; videoStorageError?: string;
   detail?: string; upstreamRequestId?: string; upstreamStatus?: number; upstreamCode?: string | number; upstreamTaskId?: string;
 };
 type Stored = { tasks: Task[]; pendingId: string | null };
@@ -19,15 +20,15 @@ const EXAMPLES = [
   { title: '产品短片', prompt: '一瓶琥珀色香水置于深色石台上，侧面的柔光穿过玻璃，映出流动的光影。镜头缓慢环绕并推进到瓶身细节，几片花瓣轻轻飘落，极简高级的商业广告风格。' },
   { title: '动画故事', prompt: '一只背着小书包的橘猫走在雨后的童话小镇，停下来望向水洼里自己的倒影，耳朵轻轻转动，随后开心地跳过水洼。镜头低角度跟随，温暖的手绘动画风格。' },
 ];
-function safeVideo(value: unknown): string | undefined {
-  if (typeof value !== 'string') return;
-  try { const url = new URL(value); if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) return url.href; } catch { /* Ignore damaged history. */ }
+function safeVideo(value: unknown, id: string): string | undefined {
+  // Preview and download only the durable file served by this project.
+  return value === `/api/video/tasks/${id}/video` ? value : undefined;
 }
 function asTask(value: unknown): Task | null {
   if (!value || typeof value !== 'object') return null;
   const t = value as Task;
   if (typeof t.id !== 'string' || !ID.test(t.id) || !Object.hasOwn(STATUS_LABEL, t.status) || typeof t.prompt !== 'string' || typeof t.model !== 'string' || !Number.isFinite(t.createdAt) || !['adaptive', '16:9', '9:16', '1:1'].includes(t.aspectRatio) || !['480P', '768P', '2K', '720P', '1080P'].includes(t.resolution) || (!Number.isInteger(t.duration) || t.duration < 4 || t.duration > 15)) return null;
-  return { id: t.id, status: t.status, prompt: t.prompt, model: t.model, duration: t.duration, resolution: t.resolution, aspectRatio: t.aspectRatio, hasReference: t.hasReference === true, createdAt: t.createdAt, updatedAt: Number.isFinite(t.updatedAt) ? t.updatedAt : t.createdAt, message: typeof t.message === 'string' ? t.message : STATUS_LABEL[t.status], videoUrl: safeVideo(t.videoUrl), output: typeof t.output === 'string' ? t.output.slice(-24000) : undefined, upstreamTaskId: typeof t.upstreamTaskId === 'string' ? t.upstreamTaskId.slice(0, 256) : undefined, detail: typeof t.detail === 'string' ? t.detail.slice(0, 1000) : undefined, upstreamRequestId: typeof t.upstreamRequestId === 'string' ? t.upstreamRequestId.slice(0, 200) : undefined, upstreamStatus: Number.isInteger(t.upstreamStatus) ? t.upstreamStatus : undefined, upstreamCode: typeof t.upstreamCode === 'string' ? t.upstreamCode.slice(0, 80) : typeof t.upstreamCode === 'number' ? t.upstreamCode : undefined };
+  return { id: t.id, status: t.status, prompt: t.prompt, model: t.model, duration: t.duration, resolution: t.resolution, aspectRatio: t.aspectRatio, hasReference: t.hasReference === true, createdAt: t.createdAt, updatedAt: Number.isFinite(t.updatedAt) ? t.updatedAt : t.createdAt, message: typeof t.message === 'string' ? t.message : STATUS_LABEL[t.status], videoUrl: safeVideo(t.videoUrl, t.id), videoStorage: ['saving', 'saved', 'failed'].includes(t.videoStorage || '') ? t.videoStorage : t.status === 'succeeded' ? 'saving' : undefined, videoStorageError: typeof t.videoStorageError === 'string' ? t.videoStorageError.slice(0, 500) : undefined, output: typeof t.output === 'string' ? t.output.slice(-24000) : undefined, upstreamTaskId: typeof t.upstreamTaskId === 'string' ? t.upstreamTaskId.slice(0, 256) : undefined, detail: typeof t.detail === 'string' ? t.detail.slice(0, 1000) : undefined, upstreamRequestId: typeof t.upstreamRequestId === 'string' ? t.upstreamRequestId.slice(0, 200) : undefined, upstreamStatus: Number.isInteger(t.upstreamStatus) ? t.upstreamStatus : undefined, upstreamCode: typeof t.upstreamCode === 'string' ? t.upstreamCode.slice(0, 80) : typeof t.upstreamCode === 'number' ? t.upstreamCode : undefined };
 }
 function readStored(): Stored {
   try {
@@ -36,7 +37,12 @@ function readStored(): Stored {
   } catch { return { tasks: [], pendingId: null }; }
 }
 function ratioLabel(value: string) { return value === 'adaptive' ? '跟随参考图' : value; }
-function isActive(task: Task) { return task.status === 'queued' || task.status === 'running'; }
+function isActive(task: Task) { return task.status === 'queued' || task.status === 'running' || (task.status === 'succeeded' && task.videoStorage === 'saving'); }
+function taskLabel(task: Task) {
+  if (task.status === 'succeeded' && task.videoStorage === 'saving') return '正在保存';
+  if (task.status === 'succeeded' && task.videoStorage === 'failed') return '保存失败';
+  return STATUS_LABEL[task.status];
+}
 function Icon({ kind, size = 20 }: { kind: 'spark' | 'play' | 'image' | 'arrow' | 'film'; size?: number }) {
   const shapes = {
     spark: <path d="m12 3 2.4 6.6L21 12l-6.6 2.4L12 21l-2.4-6.6L3 12l6.6-2.4L12 3ZM20 2v4m-2-2h4" />,
@@ -94,7 +100,8 @@ export default function MiniMaxVideo() {
   const [queryError, setQueryError] = useState('');
   const [storageError, setStorageError] = useState(false);
   const [recovering, setRecovering] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
+  const [refreshingId, setRefreshingId] = useState<string | null>(null);
+  const refreshing = refreshingId !== null;
   const [now, setNow] = useState(Date.now());
   const submitLock = useRef(false);
   const selected = stored.tasks.find(task => task.id === selectedId) || null;
@@ -152,6 +159,15 @@ export default function MiniMaxVideo() {
     return () => clearInterval(timer);
   }, [activeIds]);
 
+  function removeTask(task: Task) {
+    if (isActive(task) || refreshingId === task.id) return;
+    setStored(current => ({ ...current, tasks: current.tasks.filter(item => item.id !== task.id) }));
+    if (selectedId === task.id) {
+      setSelectedId(stored.tasks.find(item => item.id !== task.id)?.id || null);
+      setQueryError('');
+    }
+  }
+
   async function recoverPending() {
     if (!stored.pendingId || recovering) return;
     setRecovering(true);
@@ -161,10 +177,19 @@ export default function MiniMaxVideo() {
   }
   async function refreshTask() {
     if (!selected || refreshing) return;
-    setRefreshing(true);
-    try { upsert(await getTask(`tasks/${selected.id}`)); setQueryError(''); }
+    setRefreshingId(selected.id);
+    try {
+      if (selected.videoStorage === 'failed') {
+        const response = await fetch(`/api/video/tasks/${selected.id}/save`, { method: 'POST' });
+        const value = await response.json();
+        const task = response.ok && asTask(value);
+        if (!task) throw new Error(value.message || '暂时无法重试保存');
+        upsert(task);
+      } else upsert(await getTask(`tasks/${selected.id}`));
+      setQueryError('');
+    }
     catch (reason) { setQueryError(readableError(reason, '查询失败')); }
-    finally { setRefreshing(false); }
+    finally { setRefreshingId(null); }
   }
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -235,21 +260,34 @@ export default function MiniMaxVideo() {
         <div className="mv-field mv-duration-field"><label htmlFor="mv-duration">时长<output htmlFor="mv-duration">{requestedDuration}<small> 秒</small></output></label><input id="mv-duration" type="range" min={minimumDuration} max={15} step={1} value={requestedDuration} disabled={submitting} onChange={event => setDuration(event.target.value)} aria-label="时长" aria-valuetext={`${requestedDuration} 秒`} aria-describedby="mv-duration-range" /><div id="mv-duration-range" className="mv-duration-range"><span>{minimumDuration} 秒</span><span>拖动调节 · 每格 1 秒</span><span>15 秒</span></div></div>
         <p className="mv-preference-note">{mode === 'image' ? '画幅跟随参考图；时长和清晰度作为生成参数提交。' : '画幅、时长和清晰度将直接作为视频生成参数提交。'}</p>
         {error && <div className="mv-alert" role="alert">{error}</div>}
-        <button className="mv-generate" type="submit" aria-busy={locked} disabled={locked || modelsLoading || Boolean(modelError) || !models.length || !prompt.trim() || (mode === 'image' && !reference)}>{locked ? <><span className="mv-spinner" />{submitting ? '正在提交…' : generating ? '正在生成…' : '正在确认提交…'}</> : <><Icon kind="spark" />生成视频<Icon kind="arrow" /></>}</button>
+        <button className="mv-generate" type="submit" aria-busy={locked} disabled={locked || modelsLoading || Boolean(modelError) || !models.length || !prompt.trim() || (mode === 'image' && !reference)}>{locked ? <><span className="mv-spinner" />{submitting ? '正在提交…' : generating ? stored.tasks.some(task => task.videoStorage === 'saving') ? '正在保存…' : '正在生成…' : '正在确认提交…'}</> : <><Icon kind="spark" />生成视频<Icon kind="arrow" /></>}</button>
         <p className="mv-submit-note">生成期间按钮自动锁定 · 可刷新页面查看进度</p>
       </form>
       <section className="mv-result mv-card" aria-labelledby="mv-preview-heading">
         <div className="mv-card-heading"><h2 id="mv-preview-heading">影像预览</h2><span>02 / PREVIEW</span></div>
         <div className={`mv-screen${selected?.status === 'succeeded' && selected.videoUrl ? ' has-video' : ''}`}>
-          {selected?.status === 'succeeded' && selected.videoUrl ? <video key={selected.videoUrl} src={selected.videoUrl} controls playsInline preload="metadata" aria-label="生成的视频" onError={() => setQueryError('视频链接可能已过期或浏览器无法播放，请尝试打开原视频。')} /> : <><div className="mv-orbit mv-orbit-one" /><div className="mv-orbit mv-orbit-two" /><div className="mv-preview-top"><span>MINIMAX H3</span><span>VIDEO STUDIO</span></div><div className="mv-preview-copy"><span className={`mv-preview-icon${selected && isActive(selected) ? ' is-generating' : ''}`}><Icon kind={selected && isActive(selected) ? 'spark' : 'play'} size={28} /></span><h3>{selected ? STATUS_LABEL[selected.status] : '每个故事，都值得被看见'}</h3><p>{selected ? selected.message : '写下你的画面，让灵感在这里发生。'}</p>{selected && isActive(selected) && <small>已等待 {elapsed(selected.createdAt, now)}</small>}</div><div className="mv-preview-bottom"><span>{selected ? `${ratioLabel(selected.aspectRatio)} · ${selected.resolution}` : 'TEXT / IMAGE TO VIDEO'}</span><span className="mv-screen-dots">● ● ●</span></div></>}
+          {selected?.status === 'succeeded' && selected.videoUrl ? <video key={selected.videoUrl} src={selected.videoUrl} controls playsInline preload="metadata" aria-label="生成的视频" onError={() => setQueryError('本地视频暂时无法播放，请刷新状态或尝试下载视频。')} /> : <><div className="mv-orbit mv-orbit-one" /><div className="mv-orbit mv-orbit-two" /><div className="mv-preview-top"><span>MINIMAX H3</span><span>VIDEO STUDIO</span></div><div className="mv-preview-copy"><span className={`mv-preview-icon${selected && isActive(selected) ? ' is-generating' : ''}`}><Icon kind={selected && isActive(selected) ? 'spark' : 'play'} size={28} /></span><h3>{selected ? taskLabel(selected) : '每个故事，都值得被看见'}</h3><p>{selected ? selected.message : '写下你的画面，让灵感在这里发生。'}</p>{selected && isActive(selected) && <small>已等待 {elapsed(selected.createdAt, now)}</small>}</div><div className="mv-preview-bottom"><span>{selected ? `${ratioLabel(selected.aspectRatio)} · ${selected.resolution}` : 'TEXT / IMAGE TO VIDEO'}</span><span className="mv-screen-dots">● ● ●</span></div></>}
         </div>
-        {selected ? <div className="mv-task-detail"><div className="mv-task-title"><span className={`mv-status mv-status-${selected.status}`}><i />{STATUS_LABEL[selected.status]}</span><button type="button" className="mv-text-button" disabled={refreshing} onClick={refreshTask}>{refreshing ? '正在查询…' : '刷新状态'}</button></div><p className="mv-task-prompt">{selected.prompt}</p><div className="mv-task-meta"><span>{selected.model}</span><span>{selected.duration} 秒</span><span>{selected.hasReference ? '图生视频' : '文生视频'}</span></div>{selected.status === 'succeeded' && selected.videoUrl && <div className="mv-result-actions"><a className="mv-primary-link" href={selected.videoUrl} target="_blank" rel="noopener noreferrer">打开 / 下载原视频<Icon kind="arrow" size={17} /></a><small>打开原视频后可另存下载</small></div>}{selected.status === 'uncertain' && <p className="mv-alert">{selected.message} 系统不会自动重新生成。</p>}{selected.detail && <p className="mv-alert">上游详情：{selected.detail}</p>}<details className="mv-task-id"><summary>任务信息</summary><p>本地任务编号：{selected.id}</p>{selected.upstreamTaskId && <p>上游视频任务编号：{selected.upstreamTaskId}</p>}{selected.upstreamRequestId && <p>上游请求编号：{selected.upstreamRequestId}</p>}{selected.upstreamStatus !== undefined && <p>上游 HTTP 状态：{selected.upstreamStatus}</p>}{selected.upstreamCode !== undefined && <p>上游错误码：{selected.upstreamCode}</p>}{selected.output && <pre>{selected.output}</pre>}</details></div> : <div className="mv-how"><div><b>01</b><strong>构思画面</strong><p>让动作和镜头更具体</p></div><div><b>02</b><strong>交给模型</strong><p>进度自动保存在本机</p></div><div><b>03</b><strong>预览成片</strong><p>打开原视频保存灵感</p></div></div>}
+        {selected ? <div className="mv-task-detail"><div className="mv-task-title"><span className={`mv-status mv-status-${selected.status}`}><i />{taskLabel(selected)}</span><button type="button" className="mv-text-button" disabled={refreshing} onClick={refreshTask}>{refreshing ? '正在处理…' : selected.videoStorage === 'failed' ? '重试保存' : '刷新状态'}</button></div><p className="mv-task-prompt">{selected.prompt}</p><div className="mv-task-meta"><span>{selected.model}</span><span>{selected.duration} 秒</span><span>{selected.hasReference ? '图生视频' : '文生视频'}</span></div>{selected.status === 'succeeded' && selected.videoUrl && <div className="mv-result-actions"><a className="mv-primary-link" href={`${selected.videoUrl}?download=1`} download>下载视频<Icon kind="arrow" size={17} /></a><small>已保存到项目本地，预览和下载均使用本地文件</small></div>}{selected.videoStorageError && <p className="mv-alert">{selected.videoStorageError}</p>}{selected.status === 'uncertain' && <p className="mv-alert">{selected.message} 系统不会自动重新生成。</p>}{selected.detail && <p className="mv-alert">上游详情：{selected.detail}</p>}<details className="mv-task-id"><summary>任务信息</summary><p>本地任务编号：{selected.id}</p>{selected.upstreamTaskId && <p>上游视频任务编号：{selected.upstreamTaskId}</p>}{selected.upstreamRequestId && <p>上游请求编号：{selected.upstreamRequestId}</p>}{selected.upstreamStatus !== undefined && <p>上游 HTTP 状态：{selected.upstreamStatus}</p>}{selected.upstreamCode !== undefined && <p>上游错误码：{selected.upstreamCode}</p>}{selected.output && <pre>{selected.output}</pre>}</details></div> : <div className="mv-how"><div><b>01</b><strong>构思画面</strong><p>让动作和镜头更具体</p></div><div><b>02</b><strong>交给模型</strong><p>进度自动保存在本机</p></div><div><b>03</b><strong>预览成片</strong><p>打开原视频保存灵感</p></div></div>}
         {queryError && <div className="mv-query-note" role="status">状态提示：{queryError}。查询只会读取任务，不会再次生成。</div>}
       </section>
     </div>
     {stored.pendingId && !submitting && <div className="mv-pending" role="status"><div><strong>提交结果还未确认</strong><p>正在通过提交编号找回任务。请先核对平台任务与使用日志，避免重复扣费。</p><small>提交编号：{stored.pendingId}</small></div><div><button type="button" onClick={recoverPending} disabled={recovering}>{recovering ? '正在查找…' : '查找已提交任务'}</button><button type="button" className="mv-text-button" onClick={() => { setStored(current => ({ ...current, pendingId: null })); setQueryError(''); setError(''); }}>已核对平台，允许新任务</button></div></div>}
     {storageError && <p className="mv-alert" role="alert">浏览器无法保存历史。请保留任务编号，避免关闭页面后丢失入口。</p>}
-    <section className="mv-history" aria-labelledby="mv-history-heading"><div className="mv-history-heading"><div><h2 id="mv-history-heading">最近创作 <span>{stored.tasks.length.toString().padStart(2, '0')}</span></h2><p>保留本浏览器最近 12 个任务，点击继续查看。</p></div><span>YOUR CREATIVE ARCHIVE</span></div>{stored.tasks.length ? <div className="mv-history-grid">{stored.tasks.map(task => <button type="button" key={task.id} className={`mv-history-item${selectedId === task.id ? ' is-selected' : ''}`} aria-pressed={selectedId === task.id} onClick={() => { setSelectedId(task.id); setQueryError(''); }}><span className="mv-history-art"><Icon kind={task.hasReference ? 'image' : 'film'} size={25} /><small>{ratioLabel(task.aspectRatio)}</small></span><span className="mv-history-content"><span className="mv-history-row"><strong>{task.prompt}</strong><span className={`mv-status mv-status-${task.status}`}>{STATUS_LABEL[task.status]}</span></span><span className="mv-history-bottom">{task.model}<time>{new Date(task.createdAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}</time></span></span></button>)}</div> : <div className="mv-history-empty"><Icon kind="film" size={22} /><span>你的第一段影像，从上方开始。</span></div>}</section>
+    <section className="mv-history" aria-labelledby="mv-history-heading">
+      <div className="mv-history-heading"><div><h2 id="mv-history-heading">最近创作 <span>{stored.tasks.length.toString().padStart(2, '0')}</span></h2><p>保留本浏览器最近 12 个任务，点击继续查看。删除仅移除记录，本地视频仍保留。</p></div><span>YOUR CREATIVE ARCHIVE</span></div>
+      {stored.tasks.length ? <div className="mv-history-grid">{stored.tasks.map(task => {
+        const deletingDisabled = isActive(task) || refreshingId === task.id;
+        const deleteTitle = isActive(task) ? '任务正在生成或保存，完成后可删除记录' : deletingDisabled ? '正在查询此任务，请稍后删除' : '删除这条历史记录，保留本地视频文件';
+        return <div key={task.id} className={`mv-history-item${selectedId === task.id ? ' is-selected' : ''}`}>
+          <button type="button" className="mv-history-select" aria-pressed={selectedId === task.id} onClick={() => { setSelectedId(task.id); setQueryError(''); }}>
+            <span className="mv-history-art"><Icon kind={task.hasReference ? 'image' : 'film'} size={25} /><small>{ratioLabel(task.aspectRatio)}</small></span>
+            <span className="mv-history-content"><span className="mv-history-row"><strong>{task.prompt}</strong><span className={`mv-status mv-status-${task.status}`}>{taskLabel(task)}</span></span><span className="mv-history-bottom">{task.model}<time>{new Date(task.createdAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}</time></span></span>
+          </button>
+          <button type="button" className="mv-history-delete" aria-label={`删除历史记录：${task.prompt}`} title={deleteTitle} disabled={deletingDisabled} onClick={() => removeTask(task)}>删除</button>
+        </div>;
+      })}</div> : <div className="mv-history-empty"><Icon kind="film" size={22} /><span>你的第一段影像，从上方开始。</span></div>}
+    </section>
     <footer className="mv-footer"><span>MiniMax Video Workspace</span><span>把想象留在画面里。</span></footer>
   </main>;
 }

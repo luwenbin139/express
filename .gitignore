@@ -1,17 +1,16 @@
 .env
+.env.*
+!.env.example
 node_modules/
 npm-debug.log*
+.DS_Store
 .superpowers/
-frontend/node_modules/
-frontend/dist/
-tmp/
 .repo_memory/
+.workbuddy/
+tmp/
+/build/
+/frontend/dist/
 
-# Generated images and QA artifacts
-output/
-
-# Downloaded open-source editor models
-.cache/editor-models/
-
-# Local video task metadata
-.cache/video-tasks/
+# 本地模型、任务记录和生成结果
+/.cache/
+/output/

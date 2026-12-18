@@ -1,10 +1,9 @@
-const { test, after } = require('node:test');
+const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const sharp = require('sharp');
-const { app, isRetryableUpstreamResult, getImageUpstreamQueueDepth, IMAGE_UPSTREAM_MAX_ATTEMPTS } = require('../index');
+const { base } = require('./server');
 const { compressReferenceImage, compressReferenceImages, getCompressorConfig } = require('../image-reference-compressor');
 
-const server = app.listen(0, '127.0.0.1');
 const realFetch = global.fetch;
 // 模型清单和图片接口都在本地模拟，测试不连接真实图片服务。
 function fakeImagesFetch(handler) {
@@ -19,11 +18,6 @@ function fakeImagesFetch(handler) {
     if (pathname.startsWith('/v1/images/')) return handler(url, options);
     throw new Error(`Unexpected upstream request in test: ${pathname}`);
   };
-}
-after(() => server.close());
-async function base() {
-  if (!server.listening) await new Promise(resolve => server.once('listening', resolve));
-  return `http://127.0.0.1:${server.address().port}`;
 }
 
 // ---------- 参考图压缩 ----------
@@ -111,20 +105,7 @@ test('reference compression falls back to the original when given garbage', asyn
   assert.equal(out, junk);
 });
 
-// ---------- 重试判定 ----------
-test('only gateway timeouts and transient upstream statuses are retryable', () => {
-  assert.equal(isRetryableUpstreamResult({ outcome: 'timeout' }), true);
-  assert.equal(isRetryableUpstreamResult({ outcome: 'upstream_error', upstreamHttpStatus: 504 }), true);
-  assert.equal(isRetryableUpstreamResult({ outcome: 'upstream_error', upstreamHttpStatus: 502 }), true);
-  assert.equal(isRetryableUpstreamResult({ outcome: 'upstream_error', errorStage: 'upstream_request' }), true);
-  assert.equal(isRetryableUpstreamResult({ outcome: 'upstream_error', upstreamHttpStatus: 400, errorStage: 'upstream_http' }), false);
-  assert.equal(isRetryableUpstreamResult({ outcome: 'upstream_error', upstreamHttpStatus: 401, errorStage: 'upstream_http' }), false);
-  assert.equal(isRetryableUpstreamResult({ outcome: 'success' }), false);
-  assert.equal(isRetryableUpstreamResult({ outcome: 'cancelled' }), false);
-  assert.equal(isRetryableUpstreamResult(null), false);
-});
-
-// ---------- 串行重试 + 单并发（真实 HTTP 走一遍） ----------
+// ---------- 流式转发与单并发 ----------
 // 16×16 真实 PNG（服务端要求 b64 长度 > 100）
 const TINY_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAJUlEQVR4nGM8UWHzn4ECwESJ5lEDIICJgULANGoAw2gYMFAeBgBS7gKb3jFX7AAAAABJRU5ErkJggg==';
 function sseImage(image = TINY_PNG_B64) {
@@ -174,7 +155,7 @@ for (const [route, referenceCount] of [
       }
       const response = await realFetch(`${await base()}${route}`, { method: 'POST', body: form });
       assert.match(response.headers.get('content-type'), /text\/event-stream/);
-      assert.equal(response.headers.get('x-accel-buffering'), 'no');
+      assert.match(response.headers.get('cache-control'), /no-transform/);
       reader = response.body.getReader();
       const decoder = new TextDecoder();
       let received = '';
@@ -274,29 +255,25 @@ test('reference edits request upstream SSE and accept a final event without a pr
   } finally { global.fetch = realFetch; }
 });
 
-test('a 504 then 200 is retried serially and the client sees one final image', async () => {
-  let calls = 0, concurrent = 0, maxConcurrent = 0;
-  fakeImagesFetch(async (url) => {
-    assert.equal(new URL(url).pathname, '/v1/images/generations');
-    concurrent++; maxConcurrent = Math.max(maxConcurrent, concurrent);
-    calls++;
-    await new Promise(r => setTimeout(r, 20));
-    concurrent--;
-    if (calls === 1) return new Response('<html>504 Gateway Time-out</html>', { status: 504, headers: { 'content-type': 'text/html' } });
-    return new Response(JSON.stringify({ data: [{ b64_json: TINY_PNG_B64 }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+for (const failure of [502, 503, 504, 'disconnect']) {
+  test(`a ${failure} never resubmits a paid image request`, async () => {
+    let calls = 0;
+    fakeImagesFetch(async () => {
+      if (++calls > 1) return Response.json({ data: [{ b64_json: TINY_PNG_B64 }] });
+      if (failure === 'disconnect') throw new TypeError('fetch failed');
+      return new Response('gateway error', { status: failure });
+    });
+    try {
+      const body = new FormData();
+      body.append('prompt', 'test');
+      const response = await realFetch(`${await base()}/api/generate-image-stream`, { method: 'POST', body });
+      const text = await response.text();
+      assert.equal(calls, 1);
+      assert.equal((text.match(/event: error/g) || []).length, 1);
+      assert.doesNotMatch(text, /event: final_image|event: done|正在重试/);
+    } finally { global.fetch = realFetch; }
   });
-  try {
-    const form = new FormData(); form.append('prompt', 'test'); form.append('model', 'gpt-image-2.6-flare'); form.append('size', '1024x1024');
-    const response = await realFetch(`${await base()}/api/generate-image-stream`, { method: 'POST', body: form });
-    assert.equal(response.status, 200);
-    const text = await response.text();
-    assert.match(text, /event: final_image/);
-    assert.match(text, /"upstreamResponseMode":"json"/);
-    assert.equal(calls, 2, 'exactly one retry');
-    assert.equal(maxConcurrent, 1, 'never more than one upstream call in flight');
-    assert.equal(getImageUpstreamQueueDepth(), 0);
-  } finally { global.fetch = realFetch; }
-});
+}
 
 test('non-retryable upstream errors are not retried', async () => {
   let calls = 0;
@@ -329,6 +306,53 @@ test('two clients hitting the server at once are serialized into one upstream sl
   } finally { global.fetch = realFetch; }
 });
 
-test('attempt budget is a sane constant', () => {
-  assert.ok(IMAGE_UPSTREAM_MAX_ATTEMPTS >= 1 && IMAGE_UPSTREAM_MAX_ATTEMPTS <= 10);
+test('masked edits preserve the original PNG base while compressing extra references', async () => {
+  const input = await photoLikePng(1536, 864);
+  const mask = await sharp({ create: { width: 1536, height: 864, channels: 4, background: '#0000' } }).png().toBuffer();
+  let submitted;
+  fakeImagesFetch(async (_, options) => {
+    submitted = options.body;
+    return Response.json({ data: [{ b64_json: TINY_PNG_B64 }] });
+  });
+  try {
+    const body = new FormData();
+    body.append('prompt', '只修复选区');
+    for (const name of ['base.png', 'reference.png']) body.append('images', new Blob([input], { type: 'image/png' }), name);
+    body.append('mask', new Blob([mask], { type: 'image/png' }), 'mask.png');
+    const response = await realFetch(`${await base()}/api/english/refine-image-stream`, { method: 'POST', body });
+    assert.match(await response.text(), /event: final_image/);
+    const [baseImage, reference] = submitted.getAll('image[]');
+    assert.equal(baseImage.type, 'image/png');
+    assert.ok(input.equals(Buffer.from(await baseImage.arrayBuffer())));
+    assert.ok(mask.equals(Buffer.from(await submitted.get('mask').arrayBuffer())));
+    assert.ok(reference.size < input.length);
+  } finally { global.fetch = realFetch; }
 });
+
+test('compression keeps the smallest candidate if none meets the byte target', async () => {
+  const buffer = await photoLikePng(640, 480);
+  const input = { mimetype: 'image/png', size: buffer.length, buffer };
+  const highQuality = await compressReferenceImage(input, { enabled: true, maxEdge: 640, quality: 95, targetBytes: Infinity });
+  const best = await compressReferenceImage(input, { enabled: true, maxEdge: 640, quality: 95, targetBytes: 1 });
+  assert.ok(best.size < highQuality.size);
+});
+
+for (const mode of ['http', 'sse']) {
+  test(`${mode} diagnostics never return a reflected provider key to the browser`, async () => {
+    fakeImagesFetch(async (_, options) => {
+      const error = { message: `invalid credential ${options.headers.Authorization}` };
+      return mode === 'http' ? Response.json({ error }, { status: 401 })
+        : new Response(`event: error\ndata: ${JSON.stringify({ error })}\n\n`, {
+          headers: { 'content-type': 'text/event-stream' },
+        });
+    });
+    try {
+      const body = new FormData();
+      body.append('prompt', 'test');
+      const response = await realFetch(`${await base()}/api/generate-image-stream`, { method: 'POST', body });
+      const text = await response.text();
+      assert.match(text, /invalid credential/);
+      assert.equal(text.includes(process.env.OPENAI_API_KEY), false);
+    } finally { global.fetch = realFetch; }
+  });
+}

@@ -1,3 +1,5 @@
+import { useImageModels } from './useImageModels';
+import { readImageStream, imageErrorMessage } from './image-stream.mjs';
 import AppNavigation from './AppNavigation';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
@@ -61,10 +63,7 @@ export default function EnglishStudio() {
   const [propReference, setPropReference] = useState<File | null>(null);
   const [propInstruction, setPropInstruction] = useState('');
   const [size, setSize] = useState('2048x1152');
-  const [model, setModel] = useState('');
-  const [models, setModels] = useState<string[]>([]);
-  const [modelError, setModelError] = useState('');
-  const [reload, setReload] = useState(0);
+  const { models, model, setModel, modelError, reloadModels } = useImageModels();
   const [busy, setBusy] = useState<'extract' | 'generate' | null>(null);
   const [status, setStatus] = useState('准备就绪');
   const [error, setError] = useState('');
@@ -73,18 +72,6 @@ export default function EnglishStudio() {
   const [reviewPrompt, setReviewPrompt] = useState(false);
   const controllerRef = useRef<AbortController | null>(null);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setModelError('');
-    fetch('/api/image-models', { signal: controller.signal }).then(async response => {
-      if (!response.ok) throw new Error('无法获取模型列表');
-      const data = await response.json();
-      if (!Array.isArray(data.models) || !data.models.length) throw new Error('服务端未返回可用模型');
-      setModels(data.models);
-      setModel(data.models.includes(data.defaultModel) ? data.defaultModel : data.models[0]);
-    }).catch(reason => { if (!controller.signal.aborted) setModelError(reason instanceof Error ? reason.message : '无法获取模型列表'); });
-    return () => controller.abort();
-  }, [reload]);
   useEffect(() => { const oldTitle = document.title; document.title = '英语图片工作台 · AI Image Studio'; return () => { document.title = oldTitle; controllerRef.current?.abort(); }; }, []);
 
   const prompt = useMemo(() => {
@@ -152,34 +139,14 @@ export default function EnglishStudio() {
       const data = new FormData(); data.append('prompt', prompt); data.append('model', model); data.append('size', size);
       files.forEach(file => data.append('images', file));
       const response = await fetch('/api/english/generate-image-stream', { method: 'POST', body: data, signal: controller.signal });
-      if (!response.ok || !response.headers.get('content-type')?.includes('text/event-stream')) throw new Error(await responseMessage(response));
-      if (!response.body) throw new Error('服务器没有返回图片流。');
-      const reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = ''; let gotFinal = false; let streamError = '';
-      const handle = (block: string) => {
-        let eventName = 'message'; const dataLines: string[] = [];
-        for (const line of block.split(/\r?\n/)) { if (line.startsWith('event:')) eventName = line.slice(6).trim(); if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart()); }
-        if (!dataLines.length) return;
-        let payload: any; try { payload = JSON.parse(dataLines.join('\n')); } catch { return; }
-        if ((eventName === 'partial_image' || eventName === 'final_image' || eventName === 'done') && payload.image) {
-          const image = /^(data:|https?:|blob:)/.test(payload.image) ? payload.image : `data:image/png;base64,${payload.image}`;
-          if (eventName === 'partial_image') setPartial(image); else { gotFinal = true; setResult(image); }
-        }
-        if (eventName === 'error') streamError = [payload.message, payload.detail, payload.requestId ? `请求 ID：${payload.requestId}` : ''].filter(Boolean).join(' ');
-        if ((eventName === 'status' || eventName === 'heartbeat') && payload.message) setStatus(payload.message);
-      };
-      while (true) {
-        const { value, done } = await reader.read(); buffer += decoder.decode(value, { stream: !done });
-        let boundary = buffer.search(/\r?\n\r?\n/);
-        while (boundary >= 0) { const separator = buffer.slice(boundary).match(/^\r?\n\r?\n/)![0]; handle(buffer.slice(0, boundary)); buffer = buffer.slice(boundary + separator.length); boundary = buffer.search(/\r?\n\r?\n/); }
-        if (done) break;
-      }
-      if (buffer.trim()) handle(buffer);
-      if (streamError) throw new Error(streamError);
-      if (!gotFinal) throw new Error('图片服务未返回最终结果，请重试。');
+      const image = await readImageStream(response, {
+        signal: controller.signal, onStatus: setStatus, onPartial: setPartial,
+      });
+      setResult(image);
       setStatus('图片已生成，请对照教材原图检查细节。');
     } catch (reason) {
       if (controller.signal.aborted) setStatus('已取消本次生成。');
-      else { setError(reason instanceof Error ? reason.message : '生成失败'); setStatus('生成失败，请检查提示后重试。'); }
+      else { setError(imageErrorMessage(reason, '生成失败')); setStatus('生成失败，请检查提示后重试。'); }
     } finally { if (controllerRef.current === controller) controllerRef.current = null; setBusy(null); }
   };
 
@@ -209,7 +176,7 @@ export default function EnglishStudio() {
         </>}
         {section === 'prop' && <><div className="eng-block-title"><div><strong>待修改场景</strong><small>上传已经生成的场景图</small></div><span>01</span></div><FileInput id="eng-prop" title="选择场景图片" hint="PNG、JPG、WebP · 最大 20MB" file={propImage} onChange={validateAndSet(setPropImage)} disabled={Boolean(busy)} /><div className="eng-block-title"><div><strong>道具参考图 <em>选填</em></strong><small>用于参考需要加入或替换的道具</small></div><span>02</span></div><FileInput id="eng-prop-ref" title="选择道具图片" hint="可上传一张道具参考图" file={propReference} onChange={validateAndSet(setPropReference)} disabled={Boolean(busy)} /><label className="eng-label" htmlFor="eng-prop-instruction">修改要求</label><textarea id="eng-prop-instruction" className="eng-textarea" rows={6} value={propInstruction} onChange={e => setPropInstruction(e.target.value)} placeholder="描述要替换或补充的内容，以及需要保持不变的细节。" disabled={Boolean(busy)} maxLength={10000} /></>}
         <div className="eng-settings"><label>图片模型<select value={model} onChange={e => setModel(e.target.value)} disabled={Boolean(busy) || !models.length}>{!models.length && <option value="">{modelError ? '获取失败' : '正在获取…'}</option>}{models.map(item => <option key={item}>{item}</option>)}</select></label><label>输出尺寸<select value={size} onChange={e => setSize(e.target.value)} disabled={Boolean(busy)}><option value="2048x1152">16:9 · 横版</option><option value="1536x1024">3:2 · 横版</option><option value="1024x1024">1:1 · 方形</option><option value="1024x1536">2:3 · 竖版</option><option value="1152x2048">9:16 · 竖版</option><option value="auto">自动</option></select></label></div>
-        {modelError && <p className="eng-error">{modelError} <button type="button" className="eng-text-button" onClick={() => setReload(v => v + 1)}>重试</button></p>}
+        {modelError && <p className="eng-error">{modelError} <button type="button" className="eng-text-button" onClick={reloadModels}>重试</button></p>}
         <div className="eng-prompt-preview"><button type="button" onClick={() => setReviewPrompt(value => !value)} aria-expanded={reviewPrompt}>查看实际提示词 <span>{reviewPrompt ? '−' : '+'}</span></button>{reviewPrompt && <pre>{prompt || '请先完成必填内容。'}</pre>}</div>
         {error && <p className="eng-error" role="alert">{error}</p>}
         <button className="eng-generate" type="submit" disabled={Boolean(busy) || !model}>{busy === 'generate' ? '正在生成…' : `生成${info.title}图片`} <span>↗</span></button>{busy && <button type="button" className="eng-cancel" onClick={() => controllerRef.current?.abort()}>取消当前请求</button>}

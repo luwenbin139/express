@@ -85,7 +85,7 @@ async function compressReferenceImage(image, config = getCompressorConfig()) {
       const out = await pipeline.toBuffer({ resolveWithObject: true });
       const mimetype = c.format === "webp" ? "image/webp" : "image/jpeg";
       const candidate = { mimetype, buffer: out.data, size: out.data.length, originalSize: input.length, originalWidth: width, originalHeight: height, width: out.info.width, height: out.info.height };
-      if (!best) best = candidate;
+      if (!best || candidate.size < best.size) best = candidate;
       if (out.data.length <= config.targetBytes) { best = candidate; break; }
     }
 
@@ -106,9 +106,6 @@ async function compressReferenceImages(images, config) {
 }
 
 module.exports = {
-  DEFAULT_MAX_EDGE,
-  DEFAULT_JPEG_QUALITY,
-  DEFAULT_TARGET_BYTES,
   getCompressorConfig,
   compressReferenceImage,
   compressReferenceImages,

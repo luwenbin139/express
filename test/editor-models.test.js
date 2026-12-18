@@ -1,3 +1,4 @@
+const { base } = require('./server');
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const fs = require('node:fs/promises');
@@ -41,10 +42,7 @@ test('model cache revalidates existing files and enforces the declared download 
 }));
 
 test('editor route supports direct navigation without an API key and rejects arbitrary model URLs', async () => {
-  const { app } = require('../index');
-  const server = app.listen(0, '127.0.0.1');
-  await new Promise(resolve => server.once('listening', resolve));
-  const origin = `http://127.0.0.1:${server.address().port}`;
+  const origin = await base();
   const previousKey = process.env.OPENAI_API_KEY;
   delete process.env.OPENAI_API_KEY;
   try {
@@ -58,6 +56,5 @@ test('editor route supports direct navigation without an API key and rejects arb
     assert.equal(unknown.status, 404);
   } finally {
     if (previousKey === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = previousKey;
-    await new Promise(resolve => server.close(resolve));
   }
 });

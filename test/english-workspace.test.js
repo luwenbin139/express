@@ -1,11 +1,8 @@
-const { test, after } = require('node:test');
+const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { app } = require('../index');
-const server = app.listen(0, '127.0.0.1');
-after(() => server.close());
+const { base } = require('./server');
 const upstreamFetch = global.fetch;
 const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-async function base() { if (!server.listening) await new Promise(resolve => server.once('listening', resolve)); return `http://127.0.0.1:${server.address().port}`; }
 function form(count, prompt = '测试提示词') {
   const data = new FormData();
   data.append('prompt', prompt);
@@ -88,9 +85,9 @@ test('feature extraction exposes a useful error when the vision provider fails',
 });
 test('upload storage rejects aggregate bytes as they arrive across files', async () => {
   const { PassThrough } = require('node:stream');
-  const { createEnglishUploadStorage } = require('../english-api');
-  assert.equal(typeof createEnglishUploadStorage, 'function');
-  const storage = createEnglishUploadStorage(10);
+  const { createUploadStorage } = require('../image-uploads');
+  assert.equal(typeof createUploadStorage, 'function');
+  const storage = createUploadStorage(10);
   const request = {};
   const first = new PassThrough();
   const stored = new Promise((resolve, reject) => storage._handleFile(request, { stream: first }, (error, result) => error ? reject(error) : resolve(result)));

@@ -1,13 +1,7 @@
-const { test, after } = require('node:test');
+const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { app } = require('../index');
-const server = app.listen(0, '127.0.0.1');
+const { base } = require('./server');
 const realFetch = global.fetch;
-after(() => server.close());
-async function base() {
-  if (!server.listening) await new Promise(resolve => server.once('listening', resolve));
-  return `http://127.0.0.1:${server.address().port}`;
-}
 const rows = [
   { id: 'gpt-6.1-sol', supported_endpoint_types: ['openai-response'] },
   { id: 'wan2.7-image', supported_endpoint_types: ['image-generation', 'openai'] },
@@ -32,6 +26,7 @@ test('catalog reflects the authenticated upstream image models and omits text-on
     assert.deepEqual(catalog.models, ['wan2.7-image', 'gpt-image-2.6-flare']);
     assert.equal(catalog.defaultModel, 'gpt-image-2.6-flare');
     assert.equal(catalog.source, 'upstream');
+    assert.equal(catalog.maxReferenceImages, 4);
   } finally { global.fetch = realFetch; }
 });
 test('catalog failure is exposed instead of returning a fictional local model list', async () => {

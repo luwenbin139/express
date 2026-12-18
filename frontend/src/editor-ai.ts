@@ -1,7 +1,8 @@
+import { readImageStream } from './image-stream.mjs';
 import { modelResultCrop } from './english-refinement.mjs';
 import { editorModelGeometry } from './editor-region.mjs';
 import { ctx, makeCanvas, readImage } from './editor-processing';
-import { maskBounds, pngBlob, readImageStream, upstreamMask } from './english-refinement-canvas';
+import { maskBounds, pngBlob, upstreamMask } from './english-refinement-canvas';
 
 export async function editRegion(source: HTMLCanvasElement, selection: HTMLCanvasElement, instruction: string, model: string, status: (message: string) => void, signal: AbortSignal) {
   if (!maskBounds(selection)) throw new Error('请先框选要修改的区域');
@@ -20,7 +21,7 @@ export async function editRegion(source: HTMLCanvasElement, selection: HTMLCanva
   if (files.some(file => file.size > 20 * 1024 * 1024) || files.reduce((sum, file) => sum + file.size, 0) > 40 * 1024 * 1024) throw new Error('底图和蒙版合计需小于40MB，单张小于20MB');
   signal.throwIfAborted(); status('正在提交局部修改…');
   const response = await fetch('/api/english/refine-image-stream', { method: 'POST', body: data, signal });
-  const image = await readImage(await readImageStream(response, status, signal));
+  const image = await readImage(await readImageStream(response, { onStatus: status, signal }));
   signal.throwIfAborted();
   const crop = modelResultCrop(geometry, image.naturalWidth, image.naturalHeight);
   if (image.naturalWidth !== geometry.width || image.naturalHeight !== geometry.height) status(`模型返回 ${image.naturalWidth} × ${image.naturalHeight}，正在适配原画布并合成选区…`);

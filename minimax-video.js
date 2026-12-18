@@ -5,6 +5,8 @@ const path = require('node:path');
 const express = require('express');
 const multer = require('multer');
 const sharp = require('sharp');
+const { saveVideoArtifact } = require('./video-artifacts');
+const { readErrorBody, safeDiagnostic } = require('./upstream-diagnostics');
 
 const VIDEO_MODEL = /^MiniMax-H3(?:-(?:Highspeed|Lite|Max))?$/;
 const ID = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
@@ -38,33 +40,8 @@ function extractVideoUrls(value) {
   return [...urls];
 }
 
-function safeDiagnostic(value, apiKey) {
-  return (apiKey ? String(value || '').replaceAll(apiKey, '[已隐藏]') : String(value || ''))
-    .replace(/Bearer\s+[^\s,"'<>]+/gi, 'Bearer [已隐藏]')
-    .replace(/data:image\/[^\s,"'<>]+/gi, '[参考图已隐藏]')
-    .replace(/<[^>]*>/g, ' ').replace(/[\x00-\x1f\x7f]/g, ' ')
-    .replace(/\s+/g, ' ').trim().slice(0, 1000);
-}
-
 async function upstreamFailure(response, apiKey) {
-  // Error pages can be large or leave the connection open. Keep diagnostics bounded.
-  const reader = response.body?.getReader();
-  if (!reader) return {};
-  const chunks = []; let bytes = 0;
-  const timeout = setTimeout(() => { void reader.cancel().catch(() => {}); }, 3000);
-  try {
-    while (bytes < 16384) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      const chunk = value.subarray(0, 16384 - bytes);
-      chunks.push(chunk); bytes += chunk.length;
-    }
-  } catch { /* Keep any diagnostics received before the error response disconnected. */ }
-  finally {
-    clearTimeout(timeout);
-    try { await reader.cancel(); } catch { /* The stream may have already failed. */ }
-  }
-  return failureFields(Buffer.concat(chunks).toString('utf8'), apiKey);
+  return failureFields(await readErrorBody(response), apiKey);
 }
 
 function failureFields(text, apiKey) {
@@ -76,15 +53,21 @@ function failureFields(text, apiKey) {
 }
 
 function publicTask(task) {
-  const { fingerprint, clientRequestId, ...view } = task;
+  const { fingerprint, clientRequestId, upstreamVideoUrl, ...view } = task;
   return view;
 }
 
-function createMiniMaxVideoRouter({ resolveProvider, fetchUpstream = (...args) => fetch(...args), storageDir = path.join(__dirname, '.cache/video-tasks') } = {}) {
+function createMiniMaxVideoRouter({ resolveProvider, fetchUpstream = (...args) => fetch(...args), storageDir = path.join(__dirname, '.cache/video-tasks'), videoDir = path.join(__dirname, 'output/videos'), workerIntervalMs = 5000 } = {}) {
   const router = express.Router();
   const tasks = new Map();
   const writes = new Map();
   const queries = new Map();
+  const downloads = new Map();
+  const localVideoUrl = id => `/api/video/tasks/${id}/video`;
+  const videoFile = id => path.join(videoDir, `${id}.mp4`);
+  function localFileExists(task) {
+    try { const stat = fs.statSync(videoFile(task.id)); return stat.isFile() && stat.size >= 24; } catch { return false; }
+  }
   const uploads = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 10, fieldSize: 16000 } });
   // Restarting the app must never silently submit another paid generation.
   fs.mkdirSync(storageDir, { recursive: true });
@@ -96,6 +79,15 @@ function createMiniMaxVideoRouter({ resolveProvider, fetchUpstream = (...args) =
       if (ACTIVE.has(task.status)) {
         task.status = 'uncertain';
         task.message = '服务重启，无法确认上次生成结果。请先查看平台任务与使用日志，避免重复扣费。';
+      }
+      if (task.status === 'succeeded') {
+        task.upstreamVideoUrl = safeUrl(task.upstreamVideoUrl) || safeUrl(task.videoUrl);
+        delete task.videoUrl;
+        delete task.videoStorageError;
+        if (localFileExists(task)) {
+          task.videoUrl = localVideoUrl(task.id); task.videoStorage = 'saved';
+          task.message = '视频已保存到本地';
+        } else { delete task.videoStorage; }
       }
       tasks.set(task.id, task);
     } catch { /* A damaged local record does not prevent other tasks loading. */ }
@@ -137,7 +129,33 @@ function createMiniMaxVideoRouter({ resolveProvider, fetchUpstream = (...args) =
     const task = ID.test(req.params.id) && tasks.get(req.params.id);
     if (!task) return res.status(404).json({ message: '未找到这个视频任务，请核对任务编号' });
     if (task.upstreamTaskId && !['succeeded', 'failed'].includes(task.status)) await refreshNativeTask(task);
+    if (task.status === 'succeeded') {
+      if (task.videoStorage === 'saved' && !localFileExists(task)) {
+        delete task.videoUrl; delete task.videoStorage;
+      }
+      if (!task.videoStorage) void archiveTask(task);
+    }
     res.json(publicTask(task));
+  });
+
+  router.get('/tasks/:id/video', (req, res) => {
+    const task = ID.test(req.params.id) && tasks.get(req.params.id);
+    if (!task || task.status !== 'succeeded' || !localFileExists(task)) return res.status(404).json({ message: '本地视频尚未保存完成，请刷新任务或重试保存' });
+    res.set('Content-Type', 'video/mp4');
+    if (req.query.download === '1') res.attachment(`minimax-${task.id}.mp4`);
+    res.sendFile(path.resolve(videoFile(task.id)), { dotfiles: 'deny', headers: { 'Cache-Control': 'private, max-age=0, must-revalidate' } }, error => {
+      if (!error) return;
+      if (!res.headersSent) res.status(error.statusCode || 500).end();
+      else res.destroy();
+    });
+  });
+  router.post('/tasks/:id/save', (req, res) => {
+    const task = ID.test(req.params.id) && tasks.get(req.params.id);
+    if (!task) return res.status(404).json({ message: '未找到这个视频任务' });
+    if (task.status !== 'succeeded') return res.status(409).json({ message: '视频尚未生成完成' });
+    if (task.videoStorage === 'saved' && localFileExists(task)) return res.json(publicTask(task));
+    void archiveTask(task);
+    res.status(202).json(publicTask(task));
   });
 
   router.get('/requests/:id', (req, res) => {
@@ -221,7 +239,8 @@ function createMiniMaxVideoRouter({ resolveProvider, fetchUpstream = (...args) =
         if (remote.status === 'succeeded') {
           const url = safeUrl(remote.content?.url) || extractVideoUrls(remote)[0];
           if (!url) { task.status = 'uncertain'; task.message = '上游任务已完成，但没有返回有效的视频链接，请查看平台任务日志。'; return; }
-          task.videoUrl = url; task.status = 'succeeded'; task.message = '视频已生成';
+          task.upstreamVideoUrl = url; task.status = 'succeeded'; task.message = '视频已生成，正在保存到本地';
+          void archiveTask(task);
         } else if (remote.status === 'failed' || remote.status === 'cancelled') {
           task.status = 'failed'; task.message = remote.status === 'cancelled' ? '上游视频任务已取消' : '上游视频任务生成失败，请查看上游详情。';
           Object.assign(task, failureFields(JSON.stringify({ error: remote.error || { message: task.message } }), provider.apiKey));
@@ -238,6 +257,63 @@ function createMiniMaxVideoRouter({ resolveProvider, fetchUpstream = (...args) =
     queries.set(task.id, query);
     try { await query; } finally { if (queries.get(task.id) === query) queries.delete(task.id); }
   }
+
+  async function refreshArtifactUrl(task) {
+    if (!task.upstreamTaskId) throw new Error('原视频链接已失效，且没有上游任务编号可查询');
+    const provider = providerSnapshot();
+    if (task.providerBaseUrl && task.providerBaseUrl !== provider.baseUrl) throw new Error('请切回生成该视频时的服务后重试保存');
+    const response = await fetchUpstream(`${provider.baseUrl}/v2/query/video_generation/${encodeURIComponent(task.upstreamTaskId)}`, {
+      method: 'GET', headers: { Authorization: `Bearer ${provider.apiKey}`, Accept: 'application/json' }, signal: AbortSignal.timeout(20000),
+    });
+    if (!response.ok) throw new Error(`刷新视频链接失败（HTTP ${response.status}）`);
+    const payload = await response.json();
+    const url = payload.task?.status === 'succeeded' && safeUrl(payload.task.content?.url);
+    if (!url) throw new Error('上游没有返回可下载的成片链接');
+    task.upstreamVideoUrl = url;
+    return url;
+  }
+  async function archiveTask(task) {
+    if (downloads.has(task.id)) return downloads.get(task.id);
+    task.videoStorage = 'saving'; task.message = '视频已生成，正在保存到本地';
+    delete task.videoUrl; delete task.videoStorageError;
+    const download = (async () => {
+      try {
+        await save(task);
+        const url = safeUrl(task.upstreamVideoUrl) || await refreshArtifactUrl(task);
+        const result = await saveVideoArtifact({ url, filename: videoFile(task.id), fetchMedia: fetchUpstream, refreshUrl: () => refreshArtifactUrl(task) });
+        task.upstreamVideoUrl = result.sourceUrl;
+        task.videoUrl = localVideoUrl(task.id); task.videoBytes = result.bytes;
+        task.videoSavedAt = Date.now(); task.videoStorage = 'saved'; task.message = '视频已保存到本地';
+      } catch (error) {
+        task.videoStorage = 'failed'; task.message = '视频已生成，本地保存失败，请重试保存';
+        // Never show signed links or fetch error details in the browser.
+        task.videoStorageError = `本地保存失败：${error.code || (error.message?.startsWith('视频') || error.message?.startsWith('下载') ? error.message : '下载连接或本地磁盘暂时不可用')}。重试保存不会重新生成视频。`;
+      } finally {
+        try { await save(task); } catch { task.videoStorageError = '本地任务记录保存失败，请检查磁盘后重试保存。'; }
+      }
+    })();
+    downloads.set(task.id, download);
+    try { await download; } finally { if (downloads.get(task.id) === download) downloads.delete(task.id); }
+  }
+
+  let stopped = false; let workerTimer;
+  async function work() {
+    if (stopped) return;
+    await Promise.allSettled([...tasks.values()].map(async task => {
+      if (task.upstreamTaskId && ['queued', 'running', 'uncertain'].includes(task.status)) await refreshNativeTask(task);
+      if (task.status === 'succeeded' && (!task.videoStorage || task.videoStorage === 'saving')) await archiveTask(task);
+    }));
+    if (!stopped) workerTimer = setTimeout(work, workerIntervalMs).unref();
+  }
+  let started = false;
+  router.start = () => {
+    if (started || stopped || workerIntervalMs <= 0) return;
+    started = true; workerTimer = setTimeout(work, workerIntervalMs).unref();
+  };
+  router.close = async () => {
+    stopped = true; clearTimeout(workerTimer);
+    await Promise.allSettled([...queries.values(), ...downloads.values()]);
+  };
 
   router.post('/tasks', (req, res) => uploads.single('reference')(req, res, async uploadError => {
     if (uploadError) return res.status(uploadError.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ message: uploadError.code === 'LIMIT_FILE_SIZE' ? '参考图不能超过 10MB' : '上传内容不正确，只能上传一张参考图' });

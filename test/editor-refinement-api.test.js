@@ -27,7 +27,7 @@ test('regional refinement forwards one alpha mask separately from reference imag
     return new Response(JSON.stringify({ data: [{ b64_json: Buffer.alloc(100, 1).toString('base64') }] }), { headers: { 'content-type': 'application/json' } });
   };
   try {
-    const response = await realFetch(`${await base()}/api/english/refine-image-stream`, { method: 'POST', body: form() });
+    const response = await realFetch(`${await base()}/api/editor/refine-image-stream`, { method: 'POST', body: form() });
     assert.equal(response.status, 200);
     assert.match(await response.text(), /event: final_image/);
     assert.equal(received.getAll('image[]').length, 1);
@@ -40,7 +40,7 @@ test('regional refinement forwards one alpha mask separately from reference imag
 });
 test('regional refinement requires a mask matching the first PNG and never falls back to unmasked generation', async () => {
   for (const body of [form(null), form([16, 32])]) {
-    const response = await realFetch(`${await base()}/api/english/refine-image-stream`, { method: 'POST', body });
+    const response = await realFetch(`${await base()}/api/editor/refine-image-stream`, { method: 'POST', body });
     assert.equal(response.status, 400);
     assert.match((await response.json()).message, /蒙版|尺寸/);
   }
@@ -58,7 +58,7 @@ for (const scenario of [
       return new Response(JSON.stringify({ error: scenario.error }), { status: scenario.status, headers: { 'content-type': 'application/json' } });
     };
     try {
-      const response = await realFetch(`${await base()}/api/english/refine-image-stream`, { method: 'POST', body: form([32, 32], 'wan2.7-image') });
+      const response = await realFetch(`${await base()}/api/editor/refine-image-stream`, { method: 'POST', body: form([32, 32], 'wan2.7-image') });
       assert.equal(response.status, 200);
       const events = (await response.text()).split(/\r?\n\r?\n/).filter(block => block.startsWith('event: error')).map(block => JSON.parse(block.split('data: ')[1]));
       assert.equal(events.length, 1);
@@ -75,7 +75,19 @@ for (const scenario of [
 }
 
 test('a trailing slash cannot bypass mandatory mask validation', async () => {
-  const response = await realFetch(`${await base()}/api/english/refine-image-stream/`, { method: 'POST', body: form(null) });
+  const response = await realFetch(`${await base()}/api/editor/refine-image-stream/`, { method: 'POST', body: form(null) });
   assert.equal(response.status, 400);
   assert.match((await response.json()).message, /蒙版/);
+});
+
+test('editor rejects a non-transparent mask and forged PNG headers before sending an edit', async () => {
+  const opaque = png(32, 32);
+  opaque[25] = 2;
+  for (const [bytes, expected] of [[opaque, /透明通道/], [Buffer.alloc(33), /PNG/]]) {
+    const body = form();
+    body.set('mask', new Blob([bytes], { type: 'image/png' }), 'mask.png');
+    const response = await realFetch(`${await base()}/api/editor/refine-image-stream`, { method: 'POST', body });
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).message, expected);
+  }
 });

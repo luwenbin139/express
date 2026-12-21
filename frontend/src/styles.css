@@ -58,6 +58,7 @@ button {
 
 .app-brand {
   display: inline-flex;
+  flex-shrink: 0;
   gap: 10px;
   align-items: center;
   color: var(--ink);
@@ -79,12 +80,14 @@ button {
 
 .app-nav {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   align-items: center;
 }
 
 .app-nav-link {
   padding: 8px 12px;
+  white-space: nowrap;
   border-radius: 7px;
   color: var(--muted);
   font-weight: 800;
@@ -97,9 +100,14 @@ button {
   background: rgba(40, 105, 95, 0.08);
 }
 
-.app-nav-link.is-active {
+.app-nav-link[aria-current="page"] {
   color: #ffffff;
   background: var(--ink);
+}
+
+.app-topbar a:focus-visible {
+  outline: 2px solid var(--violet);
+  outline-offset: 3px;
 }
 
 h1,
@@ -1232,6 +1240,21 @@ select {
 }
 
 @media (max-width: 680px) {
+  .app-topbar {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .app-nav {
+    width: 100%;
+  }
+
+  .app-nav-link {
+    flex: 1 0 auto;
+    text-align: center;
+  }
+
   .toolkit {
     grid-template-columns: 1fr;
     gap: 0;
@@ -1250,22 +1273,12 @@ select {
 
 @media (max-width: 560px) {
   .app-shell {
-    padding-inline: 12px;
-  }
-
-  .app-topbar {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 12px;
-  }
-
-  .app-nav {
-    width: 100%;
+    padding: 20px 12px 32px;
   }
 
   .app-nav-link {
-    flex: 1;
-    text-align: center;
+    padding: 10px 4px;
+    font-size: 13px;
   }
 
   h1 {
@@ -1311,8 +1324,4 @@ select {
   .image-stage {
     min-height: 300px;
   }
-}
-
-@media (max-width: 560px) {
-  .app-nav-link { padding: 8px 6px; font-size: 13px; white-space: nowrap; }
 }

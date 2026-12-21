@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ClipboardEvent, FormEvent } from 'react';
-import AppNavigation from './AppNavigation';
 import './minimax-video.css';
 
 type Status = 'queued' | 'running' | 'succeeded' | 'failed' | 'uncertain';
@@ -242,7 +241,6 @@ export default function MiniMaxVideo() {
   const generating = Boolean(activeIds);
   const locked = submitting || Boolean(stored.pendingId) || generating;
   return <main className="minimax-video-app">
-    <AppNavigation />
     <header className="mv-heading">
       <div className="mv-brand"><span className="mv-brand-icon"><Icon kind="film" size={24} /></span><div><strong>MiniMax <span>Video</span></strong><small>让灵感动起来</small></div></div>
       <div className={`mv-connection${modelError ? ' is-offline' : ''}`}><i />{modelsLoading ? '正在连接模型' : modelError ? '模型暂未连接' : `${models.length} 个模型可用`}</div>

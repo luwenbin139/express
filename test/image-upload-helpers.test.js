@@ -763,3 +763,21 @@ test('malformed base64 padding cannot silently truncate an image', () => {
   const url = toDataUrl(createReferenceImage());
   assert.throws(() => validateImageDataUrls([url + 'abcd']), /仅支持 PNG、JPG 或 WebP 图片/);
 });
+
+test('upload storage rejects aggregate bytes as they arrive across files', async () => {
+  const { PassThrough } = require('node:stream');
+  const { createUploadStorage } = require('../image-uploads');
+  assert.equal(typeof createUploadStorage, 'function');
+  const storage = createUploadStorage(10);
+  const request = {};
+  const first = new PassThrough();
+  const stored = new Promise((resolve, reject) => storage._handleFile(request, { stream: first }, (error, result) => error ? reject(error) : resolve(result)));
+  first.end(Buffer.alloc(7));
+  assert.equal((await stored).size, 7);
+  const second = new PassThrough();
+  const rejected = new Promise(resolve => storage._handleFile(request, { stream: second }, error => resolve(error)));
+  second.write(Buffer.alloc(4));
+  const error = await rejected;
+  assert.match(error.message, /合计最大/);
+  second.end();
+});

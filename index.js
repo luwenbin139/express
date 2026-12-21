@@ -11,6 +11,7 @@ const { createImageRouter } = require('./image-api');
 const { resolveImageProvider } = require('./image-request');
 const { createEditorModelRouter } = require('./editor-models');
 const { createMiniMaxVideoRouter } = require('./minimax-video');
+const workspaces = require('./workspaces.json');
 
 const frontend = path.join(__dirname, 'frontend/dist');
 
@@ -37,7 +38,7 @@ function startLocalServer({ port = Number(process.env.PORT || 3001), videoOption
   app.use('/api/editor/models', createEditorModelRouter());
   app.use('/api', createImageRouter());
   app.use(express.static(frontend));
-  app.get(['/generator', '/tools', '/english', '/editor', '/video'], (req, res) => {
+  app.get(Object.keys(workspaces), (req, res) => {
     res.sendFile(path.join(frontend, 'index.html'));
   });
 

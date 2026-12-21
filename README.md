@@ -1,6 +1,6 @@
 # AI Image Studio
 
-仅在本机运行的图片、英语素材和视频工作台。Express 从同一个端口提供 React 页面和 API。浏览器里的图片工具可以独立使用；AI 生成、识别和模型局部编辑仍会向配置的上游发送请求，可能产生费用。
+仅在本机运行的图片和视频工作台。Express 从同一个端口提供 React 页面和 API。浏览器里的图片工具可以独立使用；AI 生成和模型局部编辑仍会向配置的上游发送请求，可能产生费用。
 
 ## 本地启动
 
@@ -13,14 +13,15 @@ npm run frontend:install
 
 日常只需运行 `npm start`，然后打开 `http://localhost:3001`（已设置 `PORT` 时以启动日志为准）。启动时自动重新构建前端，不需要数据库、容器或另一个开发服务器。只监听 `127.0.0.1`，不接受其他网站的跨域请求。
 
-**建议一直用同一个浏览器、主机名和端口**。例如 `localhost` 和 `127.0.0.1` 的浏览器历史、草稿和视频列表互不相通。模型缓存、视频任务和成片在项目的 `.cache/`、`output/`，不要当成构建产物清理。
+**建议一直用同一个浏览器、主机名和端口**。例如 `localhost` 和 `127.0.0.1` 的图片生成历史和视频列表互不相通。模型缓存、视频任务和成片在项目的 `.cache/`、`output/`，不要当成构建产物清理。
 
 开发前端时可另开终端运行 `npm run dev --prefix frontend` 监听变化，构建完成后刷新原页面即可。修改后端或 `.env` 后请重启。
 
 ## 功能
 
+所有页面共用顶部导航：图片生成（`/` 或 `/generator`）、图片工具（`/tools`）、图片编辑（`/editor`）和 MiniMax 视频（`/video`）。
+
 - 文生图与参考图编辑，支持 PNG、JPG、WebP 参考图和 SSE 流式预览
-- 独立英语图片工作台 `/english`：人物特征提取与审核、角色图、教材场景图和道具修改；默认使用文档中的场景提示词
 - 基于当前生成结果追加提示词继续修改
 - 证件照制作：上传正面人像后可选一寸、小一寸或二寸以及蓝、白、红底；通过图片编辑服务换底，再在浏览器导出标准像素 PNG
 - 最终图下载、复制，并可直接送入透明 PNG、去边框、压缩、图片转 PDF
@@ -65,14 +66,13 @@ npm run editor:models
 | `OPENAI_BACKUP_BASE_URL` | 备用兼容 OpenAI Images API 的服务地址；未设置时使用 wasai | `https://wasai.soyoung.com` |
 | `OPENAI_PROVIDER` | 当前使用的图片服务，填 `primary` 或 `backup` | `primary` |
 | `OPENAI_IMAGE_MODEL` | 客户端未传模型时使用的默认图片模型 | `gpt-image-2.6-flare` |
-| `ENGLISH_VISION_MODEL` | 英语工作台的人物特征识别模型，需支持图像输入；不影响图片模型 | `gpt-5.6` |
 | `PORT` | 本机端口 | `3001` |
-| `IMAGE_RATE_LIMIT_PER_HOUR` | 图片和英语接口分别计数，每小时请求上限，`0` 关闭限流 | `20` |
+| `IMAGE_RATE_LIMIT_PER_HOUR` | 图片生成和编辑器局部修改接口分别计数，每小时请求上限，`0` 关闭限流 | `20` |
 | `MAX_UPLOAD_IMAGES` | 主工作台单次参考图数量上限，页面同步读取，可设为 `1`～`16` | `4` |
 
 参考图只支持 PNG、JPG 和 WebP：单张最大 20MB，单次请求所有参考图合计最大 40MB。服务端还会检查图片文件头；40MB 总量是不可调高的资源保护上限。
 
-普通参考图会先等比压缩，不裁剪。局部精修的第一张 PNG 底图和蒙版按原样发送，保证尺寸和坐标一致。上游图片请求串行执行，每次操作只提交一次；超时或断线后请先确认上游是否已经受理，再决定是否手动重试。
+普通参考图会先等比压缩，不裁剪。编辑器局部修改的第一张 PNG 底图和蒙版按原样发送，保证尺寸和坐标一致。上游图片请求串行执行，每次操作只提交一次；超时或断线后请先确认上游是否已经受理，再决定是否手动重试。
 
 主服务使用 `OPENAI_BASE_URL` 与 `OPENAI_API_KEY`。切换备用服务时设置 `OPENAI_PROVIDER=backup`，服务端会改用 `OPENAI_BACKUP_BASE_URL` 与 `OPENAI_BACKUP_API_KEY`；不设置备用地址时默认使用 `https://wasai.soyoung.com`。修改环境变量后需要重启服务。
 
@@ -88,19 +88,6 @@ npm run editor:models
 `/v1/models` 列出 `wan2.7-image` 只说明模型可见，不能据此判断网关是否支持参考图或蒙版编辑。若编辑请求返回 `404 Api not found.`，应检查网关中该模型的渠道与编辑接口适配；单纯重新提交、修改图片尺寸或只改模型名不能补齐上游接口。页面会显示具体原因并保留所选模型、参考图和蒙版。若上游返回 `insufficient_quota` 或套餐额度耗尽，则显示额度提示；普通每分钟限流仍单独提示。
 
 Wan 2.7 的官方原生图像编辑使用多模态 `input.messages`，局部编辑使用原图坐标的 `parameters.bbox_list`，与本项目使用的 OpenAI `image[]` / PNG `mask` 协议不同。使用 Wan 进行局部修改时，网关必须提供相应适配。官方接口说明：[万相 2.7 图像生成与编辑](https://help.aliyun.com/zh/model-studio/wan-image-generation-and-editing-api-reference)。本项目不会通过丢弃参考图或蒙版来绕过不兼容错误。
-
-英语工作台使用独立接口，最多 16 张参考图、单张 20MB、总计 40MB。人物特征识别需配置可用的视觉模型；识别失败时可手动填写并审核特征。场景角色图必须填写对应关系。
-
-`/english` 下方提供分镜精修区，可直接导入已有成图或载入上方生成结果：
-
-- 矩形、多边形、笔刷和擦除选区，独立图层、显隐、锁定、排序、透明度及四角透视变形。
-- 依据选区导入同尺寸修订图，或通过局部精修接口请求模型编辑；结果只在本地选区内合成，选区外保留原画面。选区复制不会自动修补原位置的内容。
-- 原图等比叠加、差异显示和对应关键点偏差检查。关键点偏差以画布长边为基准，不代表整体还原度评分。
-- 最近12步工程撤销/重做、浏览器 IndexedDB 自动草稿、工程 JSON 下载/恢复、无辅助标记的最终 PNG 导出。草稿不包含撤销历史或尚未应用的选区，重要版本应下载工程备份。
-- 进入场景任务时默认使用 2048×1152（16:9）。局部编辑会等比缩放并补齐到接口支持的16倍数尺寸，结果再还原到工程画布，避免拉伸或裁切分镜。
-- 固定约束以飞书《AI生图规范及薪资标准 1》为准；提示词参考只提供结构，每张图的人物、表情、动作、衣服、道具和场景细节必须随当前分镜调整，不照搬示例。人物身份参考角色图，衣着配饰优先服从当前分镜。
-
-局部精修接口要求上游支持 `mask` PNG透明蒙版。是否支持需以实际供应商验证为准；不支持时返回错误，不自动改为整图重绘。可改用外部完成的同尺寸修订图进行本地选区合成。
 
 ## API
 
@@ -119,9 +106,9 @@ Wan 2.7 的官方原生图像编辑使用多模态 `input.messages`，局部编�
 }
 ```
 
-`POST /api/english/extract-character` 和 `POST /api/english/generate-image-stream` 分别服务于新页面的人物特征识别和图片生成；图片生成允许更长的场景提示词和最多 16 张参考图。
+`POST /api/editor/refine-image-stream`
 
-`POST /api/english/refine-image-stream` 使用相同SSE返回格式，接受 `prompt`、`model`、`size`、`images` 和独立的 `mask` 文件。第一张 `images` 必须为PNG底图；`mask` 必须为相同尺寸、带透明通道的PNG，透明区域表示允许编辑。最多16张参考图加1张蒙版，所有文件合计不超过40MB，单张不超过20MB。
+图片编辑器局部修改使用 `multipart/form-data`，上游须支持 PNG 透明蒙版，不支持时返回错误，不会退回整图重绘。成功接收后与图片生成共用 SSE 流。接受 `prompt`、`model`、`size`、`images` 和独立的 `mask` 文件。第一张 `images` 必须为 PNG 底图；`mask` 必须为相同尺寸、带透明通道的 PNG，透明区域表示允许编辑。最多 16 张参考图加 1 张蒙版，所有文件合计不超过 40MB，单张不超过 20MB。
 
 `POST /api/generate-image-stream`
 
@@ -134,7 +121,7 @@ Wan 2.7 的官方原生图像编辑使用多模态 `input.messages`，局部编�
 
 浏览器接口始终返回 SSE，并立即发送响应头。事件包括 `status`、`heartbeat`、`partial_image`、`final_image`、`done` 和 `error`；生成和参考图编辑均支持可选的阶段性预览，仅 `final_image` 携带最终图片，`done` 只标记结束。响应头 `X-Request-ID` 以及图片/错误事件中的 `requestId` 可用于定位请求。
 
-上游的 `keepalive`、`heartbeat` 及 SSE 注释会立即转成 `heartbeat`，带 `source: "upstream"`；项目每 20 秒额外发送 `source: "local"` 心跳。只有上游实际发送数据，才能维持上游到网关这一段的连接；本地心跳只能维持项目到浏览器这一段。因此 SSE 能缓解上游静默导致的约 36 秒网关超时，但不能保证所有 504 都消失。该逻辑由图片工作台、英语工作台和局部编辑共用。
+上游的 `keepalive`、`heartbeat` 及 SSE 注释会立即转成 `heartbeat`，带 `source: "upstream"`；项目每 20 秒额外发送 `source: "local"` 心跳。只有上游实际发送数据，才能维持上游到网关这一段的连接；本地心跳只能维持项目到浏览器这一段。因此 SSE 能缓解上游静默导致的约 36 秒网关超时，但不能保证所有 504 都消失。该逻辑由图片生成和编辑器局部修改共用。
 
 服务端会记录不含敏感内容的单行请求指标，例如操作类型、参考图数量与总字节数、尺寸、上游端点、模型、HTTP 状态和各阶段耗时。`upstreamResponseMode` 标明实际接收的是 `sse`、`json` 还是未识别类型的 `unknown`，`firstUpstreamEventMs` 和 `upstreamHeartbeatCount` 分别记录首个上游事件耗时与上游保活次数，可据此确认真正的上游流式响应。日志不会记录图片、Base64、完整提示词、API Key 或 Authorization。
 
@@ -148,14 +135,15 @@ npm test           # 自动构建前端，运行全部测试；使用模拟上�
 ## 项目结构
 
 - `index.js`：本机服务入口，挂载路由和静态资源。
+- `workspaces.json`：前端主导航和服务端页面路由共用的路径与名称。
 - `image-api.js`、`image-request.js`、`image-uploads.js`、`image-stream.js`：图片路由、模型与请求校验、上传和流式响应。
-- `english-api.js`、`editor-models.js`、`minimax-video.js`、`video-artifacts.js`：英语工作台、编辑模型、视频任务与本地存储。
+- `editor-models.js`、`minimax-video.js`、`video-artifacts.js`：编辑模型、视频任务与本地存储。
 - `frontend/src/`：工作台、共享模型列表和图片流处理、浏览器图片与 PDF 工具、历史记录。
 - `frontend/dist/`：可重新构建的前端输出，不纳入版本管理。
 
 ## MiniMax 视频工作台
 
-访问 `/video`，支持文字描述或单张参考图生成视频、模型选择、任务状态、自动保存成片、本地预览及下载。导航栏新增「MiniMax 视频」。沿用当前图片服务的服务端 Key 和网关配置，浏览器不会接触 Key。
+访问 `/video`，支持文字描述或单张参考图生成视频、模型选择、任务状态、自动保存成片、本地预览及下载。沿用当前图片服务的服务端 Key 和网关配置，浏览器不会接触 Key。
 
 - 模型从当前 Key 的 `/v1/models` 动态读取，仅显示 `MiniMax-H3`、`MiniMax-H3-Highspeed`、`MiniMax-H3-Lite` 和 `MiniMax-H3-Max` 中可用的型号。目录可见只代表授权可见，实际生成能力仍需以真实调用为准。
 - H3 使用原生异步接口：`POST /v2/video_generation` 创建一次任务，`GET /v2/query/video_generation/:task_id` 查询结果。不能使用模型广场自动生成的 Chat Completions 示例，视频模型会被发到聊天适配器而报 `unknown model`。画幅、时长和清晰度分别通过 `ratio`、`duration`、`resolution` 字段提交；H3 提供 768P / 2K，Highspeed / Lite / Max 提供 480P / 768P。H3 / Highspeed / Lite 为 4–15 秒，Max 为 5–15 秒，滑块按整数秒选择。

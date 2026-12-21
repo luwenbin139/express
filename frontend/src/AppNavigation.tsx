@@ -1,19 +1,20 @@
-import { NavLink, useLocation } from 'react-router-dom';
+import { Link } from 'react-router-dom';
+import workspaces from '../../workspaces.json';
 
-const pages = [
-  ['/generator', '图片生成'],
-  ['/tools', '图片工具'],
-  ['/editor', '图片编辑'],
-  ['/english', '英语工作台'],
-  ['/video', 'MiniMax 视频'],
-] as const;
-
-export default function AppNavigation() {
-  const path = useLocation().pathname.replace(/\/+$/, '') || '/';
-  return <nav className="app-nav" aria-label="主导航">
-    {pages.map(([to, label]) => {
-      const active = path === to || (to === '/generator' && path === '/');
-      return <NavLink key={to} to={to} end className={`app-nav-link${active ? ' is-active' : ''}`} aria-current={active ? 'page' : undefined}>{label}</NavLink>;
-    })}
-  </nav>;
+export default function AppNavigation({ currentPath }: { currentPath: string }) {
+  return (
+    <header className="app-topbar">
+      <Link className="app-brand" to="/generator" aria-label="AI Image Studio，前往图片生成">
+        <span className="app-brand-mark" aria-hidden="true" />
+        <strong>AI Image Studio</strong>
+      </Link>
+      <nav className="app-nav" aria-label="主导航">
+        {Object.entries(workspaces).map(([to, label]) => (
+          <Link key={to} to={to} className="app-nav-link" aria-current={currentPath === to ? 'page' : undefined}>
+            {label}
+          </Link>
+        ))}
+      </nav>
+    </header>
+  );
 }

@@ -100,3 +100,45 @@ test('regional replacement keeps erasure and no-cache behavior through history s
   assert.equal(snapshot.objects[0].objectCaching, false);
   assert.equal(snapshot.objects[1].objectCaching, false);
 });
+
+test('editing geometry fits nonstandard image dimensions without stretching or cropping', async () => {
+  const { editCanvasGeometry } = await import('../frontend/src/editor-region.mjs');
+  const geometry = editCanvasGeometry(952, 614);
+  assert.equal(geometry.width % 16, 0);
+  assert.equal(geometry.height % 16, 0);
+  assert.ok(geometry.width * geometry.height >= 655360);
+  assert.ok(geometry.width <= 3840 && geometry.height <= 3840);
+  assert.equal(geometry.contentWidth / geometry.contentHeight, 952 / 614);
+  assert.ok(geometry.x >= 0 && geometry.y >= 0);
+  assert.throws(() => editCanvasGeometry(8000, 100));
+});
+
+test('model results map padded content into the actual returned resolution', async () => {
+  const { modelResultCrop } = await import('../frontend/src/editor-region.mjs');
+  const geometry = { width: 1024, height: 1024, x: 0, y: 128, contentWidth: 1024, contentHeight: 768 };
+  assert.deepEqual(modelResultCrop(geometry, 1024, 1024), { x: 0, y: 128, width: 1024, height: 768 });
+  assert.deepEqual(modelResultCrop(geometry, 2048, 2048), { x: 0, y: 256, width: 2048, height: 1536 });
+  assert.deepEqual(modelResultCrop(geometry, 512, 512), { x: 0, y: 64, width: 512, height: 384 });
+  assert.deepEqual(modelResultCrop(geometry, 1536, 1024), { x: 0, y: 128, width: 1536, height: 768 });
+});
+
+test('nonstandard model result sizes retain panorama padding and fractional crop alignment', async () => {
+  const { modelResultCrop, editorModelGeometry } = await import('../frontend/src/editor-region.mjs');
+  for (const [width, height] of [[640, 400], [8192, 100], [100, 8192]]) {
+    const geometry = editorModelGeometry(width, height);
+    const crop = modelResultCrop(geometry, 1537, 1025);
+    assert.ok(Math.abs(crop.x / 1537 - geometry.x / geometry.width) < 1e-12);
+    assert.ok(Math.abs(crop.y / 1025 - geometry.y / geometry.height) < 1e-12);
+    assert.ok(Math.abs(crop.width / 1537 - geometry.contentWidth / geometry.width) < 1e-12);
+    assert.ok(Math.abs(crop.height / 1025 - geometry.contentHeight / geometry.height) < 1e-12);
+    assert.ok(crop.x >= 0 && crop.y >= 0 && crop.x + crop.width <= 1537 + 1e-8 && crop.y + crop.height <= 1025 + 1e-8);
+  }
+});
+
+test('invalid returned image dimensions are still rejected', async () => {
+  const { modelResultCrop } = await import('../frontend/src/editor-region.mjs');
+  const geometry = { width: 1024, height: 1024, x: 0, y: 0, contentWidth: 1024, contentHeight: 1024 };
+  for (const [width, height] of [[0, 1024], [1024, -1], [NaN, 1024], [1024, Infinity]]) {
+    assert.throws(() => modelResultCrop(geometry, width, height), /图片尺寸无效/);
+  }
+});

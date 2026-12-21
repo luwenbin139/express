@@ -1,8 +1,9 @@
 const { randomUUID } = require("node:crypto");
 const express = require("express");
-const { createEnglishRouter } = require("./english-api");
 const { getImageModelCatalog, getImageStreamRequest, validateImageModelRequest } = require("./image-request");
-const { MAX_UPLOAD_IMAGES, getRequestImageInput, parseMultipartImageRequest } = require("./image-uploads");
+const {
+  MAX_UPLOAD_IMAGES, MAX_REFINEMENT_PROMPT_CHARS, getRequestImageInput, parseMultipartImageRequest, parseRefinementUpload,
+} = require("./image-uploads");
 const { writeSseHead, sendSseEventIfWritable, startSseHeartbeat, streamImagesApi } = require("./image-stream");
 
 function createImageRequestMetric(metrics, result = {}, endedAt = Date.now()) {
@@ -101,14 +102,25 @@ function createImageRateLimiter() {
   };
 }
 
-async function generateImage(req, res) {
+function generateImage(req, res) {
   let request;
   try {
     request = getImageStreamRequest(req, getRequestImageInput(req));
   } catch (error) {
     return rejectImageRequest(req, res, 400, error.message, "upload");
   }
-  const invalid = await validateImageModelRequest(request);
+  return streamImageRequest(req, res, request);
+}
+
+function refineImage(req, res) {
+  const { images, mask } = req.refinement;
+  const request = getImageStreamRequest(req, images);
+  request.mask = mask;
+  return streamImageRequest(req, res, request, MAX_REFINEMENT_PROMPT_CHARS);
+}
+
+async function streamImageRequest(req, res, request, maxPromptChars) {
+  const invalid = await validateImageModelRequest(request, maxPromptChars);
   enrichImageRequestMetrics(req, request);
   if (res.destroyed) return;
   if (invalid) return rejectImageRequest(req, res, invalid.statusCode, invalid.message, invalid.errorStage);
@@ -147,7 +159,8 @@ function createImageRouter() {
   });
   router.post("/generate-image-stream", initializeImageRequest, createImageRateLimiter(),
     express.json({ limit: "60mb" }), parseMultipartImageRequest, generateImage, handleBodyError);
-  router.use("/english", createEnglishRouter(createImageRateLimiter()));
+  router.post("/editor/refine-image-stream", createImageRateLimiter(), parseRefinementUpload,
+    initializeImageRequest, refineImage);
   return router;
 }
 

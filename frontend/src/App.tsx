@@ -1,7 +1,6 @@
-import AppNavigation from "./AppNavigation";
 import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, ClipboardEvent, CSSProperties, FormEvent, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
-import { NavLink, useLocation, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { useImageModels } from "./useImageModels";
 import { readImageStream, ImageStreamError, imageErrorMessage } from "./image-stream.mjs";
 import {
@@ -100,8 +99,7 @@ function createRefinementPrompt(refinementPrompt: string) {
   return `${REFINEMENT_PROMPT_PREFIX}${refinementPrompt.trim()}`;
 }
 
-export default function App() {
-  const location = useLocation();
+export default function App({ isToolsPage }: { isToolsPage: boolean }) {
   const navigate = useNavigate();
   const [prompt, setPrompt] = useState("");
   const [refinementPrompt, setRefinementPrompt] = useState("");
@@ -1039,7 +1037,6 @@ export default function App() {
     Boolean(model) &&
     modelCatalogStatus === "ready" &&
     !isGenerating;
-  const isToolsPage = location.pathname.replace(/\/+$/, "") === "/tools";
   const adjustLightboxZoom = (amount: number) => {
     updateLightboxZoom(lightboxZoomValueRef.current + amount);
   };
@@ -1105,14 +1102,7 @@ export default function App() {
   };
 
   return (
-    <main className={`app-shell ${isToolsPage ? "page-tools" : "page-generator"}`}>
-      <header className="app-topbar">
-        <NavLink className="app-brand" to="/generator" aria-label="前往图片生成">
-          <span className="app-brand-mark" aria-hidden="true" />
-          <strong>AI Image Studio</strong>
-        </NavLink>
-        <AppNavigation />
-      </header>
+    <main className={isToolsPage ? "page-tools" : "page-generator"}>
       <div className="workspace">
         <div className="left-stack">
           <form className="panel config-panel" onSubmit={submit}>

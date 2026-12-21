@@ -1,9 +1,7 @@
 import { useImageModels } from './useImageModels';
 import { imageErrorMessage } from './image-stream.mjs';
-import AppNavigation from './AppNavigation';
 import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
-import { NavLink } from 'react-router-dom';
 import { Canvas, Textbox } from 'fabric';
 import type { FabricObject } from 'fabric';
 import { editorBackground, editorImageLayer, editorReplacement } from './editor-fabric.mjs';
@@ -252,11 +250,7 @@ export default function ImageEditor() {
   };
   const reset = () => void work(async () => { if (!original.current) return; await restore({ base: original.current, objects: [] }); capture(); setMessage('已恢复导入时的图片，可通过撤销找回编辑。'); });
 
-  return <main className="app-shell image-editor">
-    <header className="app-topbar">
-      <NavLink className="app-brand" to="/generator"><span className="app-brand-mark" aria-hidden="true" /><strong>AI Image Studio</strong></NavLink>
-      <AppNavigation />
-    </header>
+  return <main className="image-editor">
     <section className="ie-heading"><div><p className="ie-eyebrow">IMAGE EDITOR</p><h1>让成品图，再改好一点。</h1><p>擦字、抠图、叠加图片，也能让模型修改选中区域。</p></div><span className="ie-local-badge"><i />本地工具免费</span></section>
     <div className="ie-toolbar">
       <label className={`ie-import ie-primary ${busy ? 'is-disabled' : ''}`}>{size ? '更换底图' : '导入图片'}<input type="file" accept="image/png,image/jpeg,image/webp" aria-label="导入待编辑图片" disabled={busy} onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) importFile(file); }} /></label>

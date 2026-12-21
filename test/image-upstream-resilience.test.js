@@ -116,7 +116,7 @@ function sseImage(image = TINY_PNG_B64) {
 for (const [route, referenceCount] of [
   ['/api/generate-image-stream', 0],
   ['/api/generate-image-stream', 4],
-  ['/api/english/generate-image-stream', 0],
+  ['/api/editor/refine-image-stream', 1],
 ]) {
   test(`${route} streams upstream keepalive before the final image (${referenceCount} references)`, async () => {
     let upstream, cancelled = false, calls = 0, reader, deadline;
@@ -152,6 +152,9 @@ for (const [route, referenceCount] of [
       form.append('size', '1536x864');
       for (let i = 0; i < referenceCount; i++) {
         form.append('images', new Blob([Buffer.from(TINY_PNG_B64, 'base64')], { type: 'image/png' }), `reference-${i}.png`);
+      }
+      if (route === '/api/editor/refine-image-stream') {
+        form.append('mask', new Blob([Buffer.from(TINY_PNG_B64, 'base64')], { type: 'image/png' }), 'mask.png');
       }
       const response = await realFetch(`${await base()}${route}`, { method: 'POST', body: form });
       assert.match(response.headers.get('content-type'), /text\/event-stream/);
@@ -319,7 +322,7 @@ test('masked edits preserve the original PNG base while compressing extra refere
     body.append('prompt', '只修复选区');
     for (const name of ['base.png', 'reference.png']) body.append('images', new Blob([input], { type: 'image/png' }), name);
     body.append('mask', new Blob([mask], { type: 'image/png' }), 'mask.png');
-    const response = await realFetch(`${await base()}/api/english/refine-image-stream`, { method: 'POST', body });
+    const response = await realFetch(`${await base()}/api/editor/refine-image-stream`, { method: 'POST', body });
     assert.match(await response.text(), /event: final_image/);
     const [baseImage, reference] = submitted.getAll('image[]');
     assert.equal(baseImage.type, 'image/png');

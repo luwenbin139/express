@@ -1,6 +1,7 @@
 const multer = require("multer");
 
 const MAX_IMAGES_API_REFERENCE_IMAGES = 16;
+const MAX_REFINEMENT_PROMPT_CHARS = 16000;
 const DEFAULT_MAX_UPLOAD_IMAGES = 4;
 const MAX_UPLOAD_IMAGES = getMaxUploadImages(process.env.MAX_UPLOAD_IMAGES);
 const MAX_UPLOAD_IMAGE_BYTES = 20 * 1024 * 1024;
@@ -301,9 +302,63 @@ function getRequestImageInput(req) {
   return validateImageDataUrls(collectJsonImageDataUrls(req.body));
 }
 
+const parseRefinementFiles = multer({
+  storage: createUploadStorage(),
+  limits: {
+    files: MAX_IMAGES_API_REFERENCE_IMAGES + 1,
+    fileSize: MAX_UPLOAD_IMAGE_BYTES,
+    fields: 4,
+    fieldSize: MAX_REFINEMENT_PROMPT_CHARS * 4,
+    parts: MAX_IMAGES_API_REFERENCE_IMAGES + 6,
+    fieldNameSize: 32,
+  },
+  fileFilter(req, file, callback) {
+    const allowed = file.fieldname === "mask" ? file.mimetype === "image/png" : allowedUploadMimeTypes.has(file.mimetype);
+    if (!allowed) return callback(new Error("参考图仅支持 PNG、JPG、WebP；蒙版必须是 PNG"));
+    callback(null, true);
+  },
+}).fields([{ name: "images", maxCount: MAX_IMAGES_API_REFERENCE_IMAGES }, { name: "mask", maxCount: 1 }]);
+
+function pngDimensions(file) {
+  const data = file.buffer;
+  if (file.mimetype !== "image/png" || data.length < 33 || !isImageMagicValid("image/png", data) ||
+      data.readUInt32BE(8) !== 13 || data.toString("ascii", 12, 16) !== "IHDR") {
+    throw new Error("局部修改的底图和蒙版必须为 PNG");
+  }
+  const width = data.readUInt32BE(16), height = data.readUInt32BE(20);
+  if (!width || !height || width * height > 16_777_216) throw new Error("图片尺寸无效或过大");
+  return { width, height };
+}
+
+function parseRefinementUpload(req, res, next) {
+  const reject = message => res.status(400).json({ message });
+  if (!isMultipartRequest(req)) return reject("请使用 multipart/form-data 上传图片");
+  if (Number(req.headers["content-length"]) > MAX_UPLOAD_TOTAL_BYTES + 128 * 1024) return reject(getUploadTotalLimitMessage());
+  parseRefinementFiles(req, res, error => {
+    if (error) {
+      if (error.code === "LIMIT_FILE_COUNT" || error.code === "LIMIT_UNEXPECTED_FILE") {
+        return reject(`最多上传 ${MAX_IMAGES_API_REFERENCE_IMAGES} 张参考图和 1 张 PNG 蒙版`);
+      }
+      return reject(getMulterErrorMessage(error));
+    }
+    try {
+      const images = normalizeUploadedFiles(req.files.images, { maxImages: MAX_IMAGES_API_REFERENCE_IMAGES });
+      const mask = req.files.mask?.[0];
+      if (!mask || !images.length) throw new Error("请同时上传底图与 PNG 蒙版");
+      const base = pngDimensions(images[0]), overlay = pngDimensions(mask);
+      if (![4, 6].includes(mask.buffer[25])) throw new Error("PNG 蒙版必须包含透明通道");
+      if (base.width !== overlay.width || base.height !== overlay.height) throw new Error("蒙版尺寸必须与第一张底图一致");
+      req.refinement = { images, mask };
+    } catch (validationError) {
+      return reject(validationError.message);
+    }
+    next();
+  });
+}
+
 module.exports = {
-  MAX_IMAGES_API_REFERENCE_IMAGES, MAX_UPLOAD_IMAGES, MAX_UPLOAD_IMAGE_BYTES, MAX_UPLOAD_TOTAL_BYTES,
-  allowedUploadMimeTypes, getMaxUploadImages, getMaxMultipartRequestBytes, getMultipartContentLengthError,
+  MAX_REFINEMENT_PROMPT_CHARS, MAX_UPLOAD_IMAGES, MAX_UPLOAD_IMAGE_BYTES, MAX_UPLOAD_TOTAL_BYTES,
+  parseRefinementUpload, getMaxUploadImages, getMaxMultipartRequestBytes, getMultipartContentLengthError,
   createUploadStorage, parseMultipartImageRequest, getRequestImageInput, normalizeUploadedFiles,
   validateReferenceImages, validateImageDataUrls, parseImageDataUrl, collectJsonImageDataUrls,
 };

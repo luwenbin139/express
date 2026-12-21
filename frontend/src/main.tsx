@@ -6,10 +6,10 @@ import AppNavigation from './AppNavigation';
 import './styles.css';
 
 const ImageEditor = lazy(() => import('./ImageEditor'));
-const MiniMaxVideo = lazy(() => import('./MiniMaxVideo'));
+const VideoStudio = lazy(() => import('./VideoStudio'));
 
 function Page({ path }: { path: string }) {
-  if (path === '/video') return <MiniMaxVideo />;
+  if (path === '/video') return <VideoStudio />;
   if (path === '/editor') return <ImageEditor />;
   if (path === '/generator' || path === '/tools') return <App isToolsPage={path === '/tools'} />;
   return <main>页面不存在</main>;

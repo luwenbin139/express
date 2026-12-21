@@ -1,8 +1,8 @@
 const { randomUUID } = require("node:crypto");
 const express = require("express");
-const { getImageModelCatalog, getImageStreamRequest, validateImageModelRequest } = require("./image-request");
+const { getImageStreamRequest, validateImageModelRequest } = require("./image-request");
 const {
-  MAX_UPLOAD_IMAGES, MAX_REFINEMENT_PROMPT_CHARS, getRequestImageInput, parseMultipartImageRequest, parseRefinementUpload,
+  MAX_REFINEMENT_PROMPT_CHARS, getRequestImageInput, parseMultipartImageRequest, parseRefinementUpload,
 } = require("./image-uploads");
 const { writeSseHead, sendSseEventIfWritable, startSseHeartbeat, streamImagesApi } = require("./image-stream");
 
@@ -149,14 +149,6 @@ function handleBodyError(error, req, res, next) {
 
 function createImageRouter() {
   const router = express.Router();
-  router.get("/image-models", async (req, res) => {
-    res.set("Cache-Control", "no-store");
-    try {
-      res.json({ ...await getImageModelCatalog(), maxReferenceImages: MAX_UPLOAD_IMAGES });
-    } catch (error) {
-      res.status(502).json({ message: error.message });
-    }
-  });
   router.post("/generate-image-stream", initializeImageRequest, createImageRateLimiter(),
     express.json({ limit: "60mb" }), parseMultipartImageRequest, generateImage, handleBodyError);
   router.post("/editor/refine-image-stream", createImageRateLimiter(), parseRefinementUpload,

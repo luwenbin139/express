@@ -1,4 +1,4 @@
-import { useImageModels } from './useImageModels';
+import { useModelCatalog } from './useModelCatalog';
 import { imageErrorMessage } from './image-stream.mjs';
 import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
@@ -29,7 +29,7 @@ export default function ImageEditor() {
   const [tool, setTool] = useState<Tool>('select'), [brush, setBrush] = useState(32), [zoom, setZoom] = useState(1);
   const [processing, setProcessing] = useState(false), [modelProcessing, setModelProcessing] = useState(false);
   const aiAbort = useRef<AbortController | null>(null);
-  const { models, model, setModel, modelError, reloadModels } = useImageModels();
+  const { models, model, setModel, modelError, reloadModels } = useModelCatalog('image');
   const [instruction, setInstruction] = useState('');
   const [busy, setBusy] = useState(false), [message, setMessage] = useState('导入一张成品图，开始擦字、改字或抠图。'), [error, setError] = useState('');
   const [color, setColor] = useState('#ffffff'), [hasMask, setHasMask] = useState(false), [style, setStyle] = useState<TextStyle>(DEFAULT_TEXT);

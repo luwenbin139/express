@@ -8,9 +8,10 @@ if (require.main === module) {
 }
 
 const { createImageRouter } = require('./image-api');
-const { resolveImageProvider } = require('./image-request');
+const { MAX_UPLOAD_IMAGES } = require('./image-uploads');
+const { getModelCatalog } = require('./model-catalog');
 const { createEditorModelRouter } = require('./editor-models');
-const { createMiniMaxVideoRouter } = require('./minimax-video');
+const { createVideoRouter } = require('./video-api');
 const workspaces = require('./workspaces.json');
 
 const frontend = path.join(__dirname, 'frontend/dist');
@@ -33,7 +34,19 @@ function startLocalServer({ port = Number(process.env.PORT || 3001), videoOption
   const app = express();
   app.disable('x-powered-by');
   app.use(requireLocalOrigin);
-  const video = createMiniMaxVideoRouter({ resolveProvider: resolveImageProvider, ...videoOptions });
+  app.get('/api/models', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const { type } = req.query;
+    try {
+      const catalog = await getModelCatalog(type, type === 'video' ? videoOptions : undefined);
+      if (type === 'image') catalog.maxReferenceImages = MAX_UPLOAD_IMAGES;
+      if (type === 'video') catalog.message = catalog.models.length ? '' : '当前 API Key 没有工作台支持的视频模型';
+      res.json(catalog);
+    } catch (error) {
+      res.status(error.status || 502).json({ message: error.message });
+    }
+  });
+  const video = createVideoRouter(videoOptions);
   app.use('/api/video', video);
   app.use('/api/editor/models', createEditorModelRouter());
   app.use('/api', createImageRouter());

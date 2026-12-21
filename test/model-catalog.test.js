@@ -8,6 +8,16 @@ const rows = [
   { id: 'gpt-image-2.6-flare', supported_endpoint_types: ['image-generation', 'openai-response'] },
   { id: 'gpt-image-2.6-flare', supported_endpoint_types: ['image-generation'] },
   { id: 'looks-like-image-but-is-text', supported_endpoint_types: ['openai'] },
+  { id: 'MiniMax-H3-Lite' },
+  { id: 'MiniMax-H3' },
+  { id: 'MiniMax-H3-Highspeed' },
+  { id: 'MiniMax-H3-Max' },
+  { id: 'MiniMax-H3-Image' },
+  { id: 'happywan', supported_endpoint_types: ['openai'] },
+  { id: 'wan3.0-video', supported_endpoint_types: ['openai'] },
+  { id: 'wan2.7-image-pro', supported_endpoint_types: ['openai'] },
+  { id: 'speech-2.8-hd', supported_endpoint_types: ['openai'] },
+  { id: 'MiniMax-H3' },
 ];
 function modelsResponse(data = rows) {
   return new Response(JSON.stringify({ object: 'list', data }), { headers: { 'content-type': 'application/json' } });
@@ -19,7 +29,7 @@ test('catalog reflects the authenticated upstream image models and omits text-on
     return modelsResponse();
   };
   try {
-    const response = await realFetch(`${await base()}/api/image-models`);
+    const response = await realFetch(`${await base()}/api/models?type=image`);
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('cache-control'), 'no-store');
     const catalog = await response.json();
@@ -29,20 +39,99 @@ test('catalog reflects the authenticated upstream image models and omits text-on
     assert.equal(catalog.maxReferenceImages, 4);
   } finally { global.fetch = realFetch; }
 });
+test('video catalog includes supported Wan and H3 models from the task provider', async t => {
+  const { once } = require('node:events');
+  const { mkdtemp, rm } = require('node:fs/promises');
+  const { tmpdir } = require('node:os');
+  const path = require('node:path');
+  const { startLocalServer } = require('../index');
+  const storageDir = await mkdtemp(path.join(tmpdir(), 'studio-catalog-'));
+  const server = startLocalServer({
+    port: 0,
+    videoOptions: {
+      storageDir, workerIntervalMs: 0,
+      resolveProvider: () => ({ baseUrl: 'https://video.invalid/v1/', apiKey: 'video-key' }),
+      fetchUpstream: async (url, options) => {
+        assert.equal(String(url), 'https://video.invalid/v1/models');
+        assert.equal(options.headers.Authorization, 'Bearer video-key');
+        return modelsResponse();
+      },
+    },
+  });
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    await rm(storageDir, { recursive: true, force: true });
+  });
+  await once(server, 'listening');
+  const response = await realFetch(`http://127.0.0.1:${server.address().port}/api/models?type=video`);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  const catalog = await response.json();
+  assert.deepEqual(catalog.models, ['MiniMax-H3-Lite', 'MiniMax-H3', 'MiniMax-H3-Highspeed', 'MiniMax-H3-Max', 'happywan', 'wan3.0-video']);
+  assert.equal(catalog.defaultModel, 'MiniMax-H3');
+  assert.equal(catalog.source, 'upstream');
+  assert.equal(catalog.maxReferenceImages, undefined);
+  assert.doesNotMatch(JSON.stringify(catalog), /video-key/);
+});
+test('video catalog reflects changes in access and never invents a default', async () => {
+  const data = [{ id: 'happywan' }];
+  global.fetch = async () => modelsResponse(data);
+  try {
+    const url = `${await base()}/api/models?type=video`;
+    assert.equal((await (await realFetch(url)).json()).defaultModel, 'happywan');
+    data.length = 0;
+    const response = await realFetch(url);
+    assert.equal(response.status, 200);
+    const catalog = await response.json();
+    assert.deepEqual(catalog.models, []);
+    assert.equal(catalog.defaultModel, '');
+    assert.match(catalog.message, /视频模型/);
+    assert.doesNotMatch(catalog.message, /MiniMax/);
+  } finally { global.fetch = realFetch; }
+});
+test('the video catalog includes newly advertised video endpoints but not generic task plugins',async()=>{
+  global.fetch=async()=>modelsResponse([
+    {id:'new-model',supported_endpoint_types:['video-generation']},
+    {id:'second-model',supported_endpoint_types:['/v1/videos']},
+    {id:'text-only',supported_endpoint_types:['openai']},
+    {id:'MiniMax-H3-Regeneration',owned_by:'task plugin',supported_endpoint_types:['openai']},
+    {id:'MiniMax-H3-Context-IR',owned_by:'task plugin',supported_endpoint_types:['openai']},
+    {id:'test-video-encoder',supported_endpoint_types:['image-generation']},
+  ]);
+  try {
+    const result=await(await realFetch(`${await base()}/api/models?type=video`)).json();
+    assert.deepEqual(result.models,['new-model','second-model']);
+    assert.equal(result.defaultModel,'new-model');
+  } finally { global.fetch=realFetch; }
+});
+test('missing, unsupported or repeated model type is rejected before contacting upstream', async () => {
+  let calls = 0;
+  global.fetch = async () => { calls++; return modelsResponse(); };
+  try {
+    for (const query of ['', '?type=', '?type=text', '?type=image&type=video']) {
+      const response = await realFetch(`${await base()}/api/models${query}`);
+      assert.equal(response.status, 400, query);
+      assert.match((await response.json()).message, /type/);
+    }
+    assert.equal(calls, 0);
+  } finally { global.fetch = realFetch; }
+});
 test('catalog failure is exposed instead of returning a fictional local model list', async () => {
   global.fetch = async () => new Response('bad gateway', { status: 504 });
   try {
-    const response = await realFetch(`${await base()}/api/image-models`);
-    assert.equal(response.status, 502);
-    const body = await response.json();
-    assert.match(body.message, /504/);
-    assert.equal(body.models, undefined);
+    for (const type of ['image', 'video']) {
+      const response = await realFetch(`${await base()}/api/models?type=${type}`);
+      assert.equal(response.status, 502);
+      const body = await response.json();
+      assert.match(body.message, /504/);
+      assert.equal(body.models, undefined);
+    }
   } finally { global.fetch = realFetch; }
 });
 test('catalog reports missing image capability rather than guessing from model names', async () => {
   global.fetch = async () => modelsResponse([{ id: 'gpt-image-2.6-flare', supported_endpoint_types: ['openai-response'] }]);
   try {
-    const response = await realFetch(`${await base()}/api/image-models`);
+    const response = await realFetch(`${await base()}/api/models?type=image`);
     assert.equal(response.status, 502);
     assert.match((await response.json()).message, /图片模型/);
   } finally { global.fetch = realFetch; }
@@ -59,7 +148,7 @@ test('catalog falls back to known image model families when the gateway omits ca
     { id: 'wan3.0-video' },
   ]);
   try {
-    const response = await realFetch(`${await base()}/api/image-models`);
+    const response = await realFetch(`${await base()}/api/models?type=image`);
     assert.equal(response.status, 200);
     const catalog = await response.json();
     assert.deepEqual(catalog.models, ['gpt-image-2.6-flare', 'gpt-image-2.6-sunburst', 'qwen-image-3.0-pro', 'wan2.7-image', 'wan2.7-image-pro']);
@@ -74,7 +163,7 @@ test('catalog with mixed capability declarations still trusts the declared field
     { id: 'wan2.7-image', supported_endpoint_types: ['image-generation'] },
   ]);
   try {
-    const response = await realFetch(`${await base()}/api/image-models`);
+    const response = await realFetch(`${await base()}/api/models?type=image`);
     const catalog = await response.json();
     assert.deepEqual(response.status === 200 ? catalog.models : catalog.message, ['wan2.7-image']);
   } finally { global.fetch = realFetch; }
@@ -83,7 +172,7 @@ test('catalog fails explicitly when the upstream payload is malformed', async ()
   for (const body of ['not-json', JSON.stringify({ object: 'list' })]) {
     global.fetch = async () => new Response(body, { headers: { 'content-type': 'application/json' } });
     try {
-      const response = await realFetch(`${await base()}/api/image-models`);
+      const response = await realFetch(`${await base()}/api/models?type=image`);
       assert.equal(response.status, 502);
       assert.equal((await response.json()).models, undefined);
     } finally { global.fetch = realFetch; }
@@ -96,7 +185,7 @@ test('a missing configured default falls back to an actual discovered model on s
     return new Response(JSON.stringify({ data: [{ b64_json: Buffer.alloc(100, 1).toString('base64') }] }), { headers: { 'content-type': 'application/json' } });
   };
   try {
-    const catalogResponse = await realFetch(`${await base()}/api/image-models`);
+    const catalogResponse = await realFetch(`${await base()}/api/models?type=image`);
     assert.equal((await catalogResponse.json()).defaultModel, 'wan2.7-image');
     const response = await realFetch(`${await base()}/api/generate-image-stream`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: 'draw', size: 'auto' }),

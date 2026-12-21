@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, ClipboardEvent, CSSProperties, FormEvent, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
 import { useNavigate } from "react-router-dom";
-import { useImageModels } from "./useImageModels";
+import { useModelCatalog } from "./useModelCatalog";
 import { readImageStream, ImageStreamError, imageErrorMessage } from "./image-stream.mjs";
 import {
   ALLOWED_TYPES, ID_PHOTO_SPECS, ID_PHOTO_BACKGROUNDS, getCompressionMimeType,
@@ -108,7 +108,7 @@ export default function App({ isToolsPage }: { isToolsPage: boolean }) {
   const {
     model, setModel, models: modelOptions, status: modelCatalogStatus,
     modelError: modelCatalogMessage, maxReferenceImages, reloadModels,
-  } = useImageModels();
+  } = useModelCatalog("image");
   const [validationMessage, setValidationMessage] = useState("");
   const [refinementMessage, setRefinementMessage] = useState("");
   const [state, setState] = useState<GenerationState>("idle");

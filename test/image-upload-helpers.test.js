@@ -10,8 +10,9 @@ const {
 } = require('../image-uploads');
 const {
   createImageGenerationPayload, createImageEditFormData, getImagesApiPath, getImageStreamRequest,
-  validateImageStreamRequest, isAllowedImageSize, resolveImageProvider,
+  validateImageStreamRequest, isAllowedImageSize,
 } = require('../image-request');
+const { resolveModelProvider } = require('../model-catalog');
 const {
   normalizeImagePayload, processImagesSseBlock, processImagesJsonResponse,
   getBadUpstreamImageMessage, parseUpstreamImageError, getBadUpstreamImageError,
@@ -612,7 +613,7 @@ test("createImageRateLimiter returns SSE 429 for limited stream requests", () =>
   }
 });
 
-test("resolveImageProvider always uses the configured OpenAI-compatible provider", () => {
+test("resolveModelProvider always uses the configured OpenAI-compatible provider", () => {
   const originalProvider = process.env.OPENAI_PROVIDER;
   const originalKey = process.env.OPENAI_API_KEY;
   const originalBaseUrl = process.env.OPENAI_BASE_URL;
@@ -622,7 +623,7 @@ test("resolveImageProvider always uses the configured OpenAI-compatible provider
   process.env.OPENAI_BASE_URL = "https://default.example.com/";
 
   try {
-    assert.deepStrictEqual(resolveImageProvider(), {
+    assert.deepStrictEqual(resolveModelProvider(), {
       id: "primary",
       baseUrl: "https://default.example.com",
       apiKey: "default-key",
@@ -638,7 +639,7 @@ test("resolveImageProvider always uses the configured OpenAI-compatible provider
   }
 });
 
-test("resolveImageProvider defaults both primary and backup base URLs to wasai", () => {
+test("resolveModelProvider defaults both primary and backup base URLs to wasai", () => {
   const original = {
     OPENAI_PROVIDER: process.env.OPENAI_PROVIDER,
     OPENAI_API_KEY: process.env.OPENAI_API_KEY,
@@ -653,9 +654,9 @@ test("resolveImageProvider defaults both primary and backup base URLs to wasai",
 
   try {
     process.env.OPENAI_PROVIDER = "primary";
-    assert.strictEqual(resolveImageProvider().baseUrl, "https://wasai.soyoung.com");
+    assert.strictEqual(resolveModelProvider().baseUrl, "https://wasai.soyoung.com");
     process.env.OPENAI_PROVIDER = "backup";
-    assert.strictEqual(resolveImageProvider().baseUrl, "https://wasai.soyoung.com");
+    assert.strictEqual(resolveModelProvider().baseUrl, "https://wasai.soyoung.com");
   } finally {
     for (const [name, value] of Object.entries(original)) {
       if (value === undefined) delete process.env[name];
@@ -664,7 +665,7 @@ test("resolveImageProvider defaults both primary and backup base URLs to wasai",
   }
 });
 
-test("resolveImageProvider selects the configured backup provider", () => {
+test("resolveModelProvider selects the configured backup provider", () => {
   const original = {
     OPENAI_PROVIDER: process.env.OPENAI_PROVIDER,
     OPENAI_API_KEY: process.env.OPENAI_API_KEY,
@@ -679,7 +680,7 @@ test("resolveImageProvider selects the configured backup provider", () => {
   process.env.OPENAI_BACKUP_BASE_URL = "https://wasai.soyoung.com/";
 
   try {
-    assert.deepStrictEqual(resolveImageProvider(), {
+    assert.deepStrictEqual(resolveModelProvider(), {
       id: "backup",
       baseUrl: "https://wasai.soyoung.com",
       apiKey: "backup-key",
@@ -693,7 +694,7 @@ test("resolveImageProvider selects the configured backup provider", () => {
   }
 });
 
-test("resolveImageProvider uses the documented backup URL and key error when backup URL is omitted", () => {
+test("resolveModelProvider uses the documented backup URL and key error when backup URL is omitted", () => {
   const original = {
     OPENAI_PROVIDER: process.env.OPENAI_PROVIDER,
     OPENAI_BACKUP_API_KEY: process.env.OPENAI_BACKUP_API_KEY,
@@ -704,7 +705,7 @@ test("resolveImageProvider uses the documented backup URL and key error when bac
   delete process.env.OPENAI_BACKUP_BASE_URL;
 
   try {
-    assert.deepStrictEqual(resolveImageProvider(), {
+    assert.deepStrictEqual(resolveModelProvider(), {
       id: "backup",
       baseUrl: "https://wasai.soyoung.com",
       apiKey: "",
@@ -725,7 +726,7 @@ test("frontend uses direct automatic operation selection and matching limits", (
   assert.match(appSource, /const MAX_REFERENCE_TOTAL_SIZE = 40 \* 1024 \* 1024;/);
   assert.match(appSource, /const IMAGE_SIZE_OPTIONS = \["auto", "1024x1024", "1024x1536", "1536x1024", "2048x1152", "1152x2048"\];/);
   assert.doesNotMatch(appSource, /DEFAULT_IMAGE_MODEL|IMAGE_MODEL_OPTIONS|gpt-image-2\.5-flare/);
-  assert.match(appSource, /useImageModels\(\)/);
+  assert.match(appSource, /useModelCatalog\(["']image["']\)/);
   assert.match(appSource, /formData\.append\("model", model\)/);
   assert.doesNotMatch(appSource, /formData\.append\("mode"/);
   assert.doesNotMatch(appSource, /1920x1080/);

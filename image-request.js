@@ -1,4 +1,4 @@
-const imageModel = process.env.OPENAI_IMAGE_MODEL || "gpt-image-2.6-flare";
+const { DEFAULT_IMAGE_MODEL, getModelCatalog, resolveModelProvider } = require("./model-catalog");
 const CUSTOM_IMAGE_SIZE_PATTERN = /^(\d+)x(\d+)$/;
 const MIN_CUSTOM_IMAGE_PIXELS = 655_360;
 const MAX_CUSTOM_IMAGE_PIXELS = 8_294_400;
@@ -6,77 +6,17 @@ const MAX_CUSTOM_IMAGE_EDGE = 3840;
 const IMAGE_PARTIAL_COUNT = 1;
 const DEFAULT_IMAGE_SIZE = "auto";
 
-async function getImageModelCatalog(provider = resolveImageProvider()) {
-  if (!provider.apiKey) throw new Error(`服务端缺少 ${provider.missingKeyEnv} 环境变量`);
-  let response;
-  try {
-    response = await fetch(`${provider.baseUrl}/v1/models`, {
-      headers: { Authorization: `Bearer ${provider.apiKey}`, Accept: "application/json" },
-      signal: AbortSignal.timeout(12000),
-    });
-  } catch {
-    throw new Error("无法连接上游模型列表，请检查服务地址或网络");
-  }
-  if (!response.ok) throw new Error(`获取上游模型列表失败：HTTP ${response.status}`);
-  let payload;
-  try { payload = await response.json(); } catch { throw new Error("上游模型列表不是有效的 JSON"); }
-  if (!Array.isArray(payload?.data)) throw new Error("上游模型列表格式不正确");
-  const items = payload.data.filter(item => typeof item?.id === "string" && item.id.trim());
-  const declaresCapability = items.some(item => Array.isArray(item.supported_endpoint_types));
-  // Gateways that declare endpoint types are authoritative: a model is an image model
-  // only when it says so. Gateways that omit the field entirely (vibe) leave the
-  // model name as the only signal, so fall back to the known image model families.
-  const IMAGE_MODEL_ID = /^(gpt-image-\d|dall-e-|qwen-image|wan\d[\d.]*-image|flux|stable-diffusion|sd-|imagen|seedream|kolors|hidream|midjourney)/i;
-  const isImageModel = declaresCapability
-    ? item => Array.isArray(item.supported_endpoint_types) && item.supported_endpoint_types.includes("image-generation")
-    : item => IMAGE_MODEL_ID.test(item.id.trim());
-  const models = [...new Set(items.filter(isImageModel).map(item => item.id.trim()))];
-  if (!models.length) throw new Error(declaresCapability
-    ? "上游未返回声明支持图像生成的图片模型"
-    : "上游模型列表中未找到可识别的图片模型");
-  return {
-    models,
-    defaultModel: models.includes(imageModel) ? imageModel : models[0],
-    source: "upstream",
-  };
-}
-
 async function validateImageModelRequest(request, maxPromptChars = 2000) {
   const invalid = validateImageStreamRequest(request, null, maxPromptChars);
   if (invalid) return invalid;
 
   try {
-    const catalog = await getImageModelCatalog(request.provider);
+    const catalog = await getModelCatalog("image", { provider: request.provider });
     if (!request.explicitModel) request.model = catalog.defaultModel;
     return validateModel(request.model, catalog.models);
   } catch (error) {
     return { message: error.message, statusCode: 502, errorStage: "model_catalog" };
   }
-}
-
-// Default upstream for both providers when the corresponding *_BASE_URL env var is unset.
-const DEFAULT_IMAGE_PROVIDER_BASE_URL = "https://wasai.soyoung.com";
-
-function resolveImageProvider() {
-  const providerId = String(process.env.OPENAI_PROVIDER || "primary").trim().toLowerCase() === "backup"
-    ? "backup"
-    : "primary";
-
-  if (providerId === "backup") {
-    return {
-      id: "backup",
-      baseUrl: (process.env.OPENAI_BACKUP_BASE_URL || DEFAULT_IMAGE_PROVIDER_BASE_URL).replace(/\/+$/, ""),
-      apiKey: process.env.OPENAI_BACKUP_API_KEY || "",
-      missingKeyEnv: "OPENAI_BACKUP_API_KEY",
-    };
-  }
-
-  return {
-    id: "primary",
-    baseUrl: (process.env.OPENAI_BASE_URL || DEFAULT_IMAGE_PROVIDER_BASE_URL).replace(/\/+$/, ""),
-    apiKey: process.env.OPENAI_API_KEY || "",
-    missingKeyEnv: "OPENAI_API_KEY",
-  };
 }
 
 function isAllowedImageSize(value) {
@@ -106,7 +46,7 @@ function isAllowedImageSize(value) {
   );
 }
 
-function createImageGenerationPayload(prompt, size, model = imageModel) {
+function createImageGenerationPayload(prompt, size, model = DEFAULT_IMAGE_MODEL) {
   return {
     model,
     prompt,
@@ -128,7 +68,7 @@ function getImageFileExtension(mimetype) {
   return "png";
 }
 
-function createImageEditFormData(prompt, size, images, model = imageModel, mask = null) {
+function createImageEditFormData(prompt, size, images, model = DEFAULT_IMAGE_MODEL, mask = null) {
   const formData = new FormData();
   formData.append("model", model);
   formData.append("prompt", prompt);
@@ -160,8 +100,8 @@ function getImageStreamRequest(req, referenceImages) {
     operation,
     endpoint: getImagesApiPath(operation),
     prompt: typeof body.prompt === "string" ? body.prompt.trim() : "",
-    provider: resolveImageProvider(),
-    model: selectedModel || imageModel,
+    provider: resolveModelProvider(),
+    model: selectedModel || DEFAULT_IMAGE_MODEL,
     explicitModel: Boolean(selectedModel),
     size,
     totalImageBytes: referenceImages.reduce((total, image) => total + image.size, 0),
@@ -220,6 +160,6 @@ function validateImageStreamRequest(request, allowedModels = null, maxPromptChar
 }
 
 module.exports = {
-  resolveImageProvider, getImageModelCatalog, getImageStreamRequest, validateImageModelRequest,
+  getImageStreamRequest, validateImageModelRequest,
   validateImageStreamRequest, isAllowedImageSize, createImageGenerationPayload, createImageEditFormData, getImagesApiPath,
 };

@@ -19,7 +19,7 @@ npm run frontend:install
 
 ## 功能
 
-所有页面共用顶部导航：图片生成（`/` 或 `/generator`）、图片工具（`/tools`）、图片编辑（`/editor`）和 MiniMax 视频（`/video`）。
+所有页面共用顶部导航：图片生成（`/` 或 `/generator`）、图片工具（`/tools`）、图片编辑（`/editor`）和视频生成（`/video`）。
 
 - 文生图与参考图编辑，支持 PNG、JPG、WebP 参考图和 SSE 流式预览
 - 基于当前生成结果追加提示词继续修改
@@ -42,7 +42,7 @@ npm run frontend:install
 - 框选区域、填写要求并选择服务端模型，调用已有局部修改接口；以当前可见画面为输入，返回后仅覆盖选区，结果保留为独立图层，可撤销、重做或删除
 - 撤销、重做、恢复原图，按原图尺寸导出透明 PNG（不含涂抹标记）
 
-本地擦字、抠图、覆盖和图层编辑不调用付费图片接口，也不需要 `OPENAI_API_KEY`；其中模型推理在浏览器 Worker 中执行，不上传用户图片。**模型局部修改使用已配置的图片 API，会上传当前画面与选区蒙版，费用取决于上游服务商**，模型清单从 `/api/image-models` 获取。生成期间可取消；模型返回分辨率不同会按整图坐标适配后合成，包含填充边距的坐标换算；请求失败时保留当前图片和选区，选区外由本地合成保留。字体使用本机字体；成品图旧文字需先擦除，不能自动恢复成原来的文字图层。复杂背景建议分小块擦除，抠图边缘需要检查。
+本地擦字、抠图、覆盖和图层编辑不调用付费图片接口，也不需要 `OPENAI_API_KEY`；其中模型推理在浏览器 Worker 中执行，不上传用户图片。**模型局部修改使用已配置的图片 API，会上传当前画面与选区蒙版，费用取决于上游服务商**，模型清单从 `/api/models?type=image` 获取。生成期间可取消；模型返回分辨率不同会按整图坐标适配后合成，包含填充边距的坐标换算；请求失败时保留当前图片和选区，选区外由本地合成保留。字体使用本机字体；成品图旧文字需先擦除，不能自动恢复成原来的文字图层。复杂背景建议分小块擦除，抠图边缘需要检查。
 
 首次使用相应功能时，服务器会下载并校验固定的开源 ONNX 模型，缓存到 `.cache/editor-models/`（抠图约 4.6MB，擦字约 36.9MB）；浏览器还需加载约 14.8MB 的 WASM 引擎。首次加载较慢，需要服务器能访问 GitHub 和 Hugging Face。本地擦字和抠图后续使用服务器及浏览器缓存，不产生模型 API 调用费。
 
@@ -61,10 +61,10 @@ npm run editor:models
 | 环境变量 | 说明 | 默认值 |
 | --- | --- | --- |
 | `OPENAI_API_KEY` | 使用主服务的 AI 功能时必填 | 无 |
-| `OPENAI_BASE_URL` | 兼容 OpenAI Images API 的服务地址 | `https://wasai.soyoung.com` |
-| `OPENAI_BACKUP_API_KEY` | 备用图片服务 API 密钥；`OPENAI_PROVIDER=backup` 时使用 | 无 |
-| `OPENAI_BACKUP_BASE_URL` | 备用兼容 OpenAI Images API 的服务地址；未设置时使用 wasai | `https://wasai.soyoung.com` |
-| `OPENAI_PROVIDER` | 当前使用的图片服务，填 `primary` 或 `backup` | `primary` |
+| `OPENAI_BASE_URL` | 图片和视频共用的主网关地址 | `https://wasai.soyoung.com` |
+| `OPENAI_BACKUP_API_KEY` | 备用服务 API 密钥；`OPENAI_PROVIDER=backup` 时使用 | 无 |
+| `OPENAI_BACKUP_BASE_URL` | 备用网关地址；未设置时使用 wasai | `https://wasai.soyoung.com` |
+| `OPENAI_PROVIDER` | 图片和视频共用的网关，填 `primary` 或 `backup` | `primary` |
 | `OPENAI_IMAGE_MODEL` | 客户端未传模型时使用的默认图片模型 | `gpt-image-2.6-flare` |
 | `PORT` | 本机端口 | `3001` |
 | `IMAGE_RATE_LIMIT_PER_HOUR` | 图片生成和编辑器局部修改接口分别计数，每小时请求上限，`0` 关闭限流 | `20` |
@@ -76,7 +76,7 @@ npm run editor:models
 
 主服务使用 `OPENAI_BASE_URL` 与 `OPENAI_API_KEY`。切换备用服务时设置 `OPENAI_PROVIDER=backup`，服务端会改用 `OPENAI_BACKUP_BASE_URL` 与 `OPENAI_BACKUP_API_KEY`；不设置备用地址时默认使用 `https://wasai.soyoung.com`。修改环境变量后需要重启服务。
 
-当前默认上游必须同时兼容以下能力：
+图片生成使用以下上游能力。视频生成所需的接口见文末。
 
 - `POST /v1/images/generations`：无参考图时文生图。
 - `POST /v1/images/edits`：有参考图或基于最终图追加修改。
@@ -91,11 +91,14 @@ Wan 2.7 的官方原生图像编辑使用多模态 `input.messages`，局部编�
 
 ## API
 
-`GET /api/image-models`
+`GET /api/models?type=image` 或 `GET /api/models?type=video`
 
-页面加载时，服务端使用当前选中的 provider 地址和密钥查询上游 `GET /v1/models`，筛选 `supported_endpoint_types` 包含 `image-generation` 的模型并去重。只有整个列表都没有声明该字段时，才按已知图片模型名称识别。返回 `models`、`defaultModel`（优先使用清单中的 `OPENAI_IMAGE_MODEL`，否则取第一项）、`maxReferenceImages` 和 `source: "upstream"`。提交图片请求时同样查询当前 provider 并校验模型，未显式指定模型时使用当前上游清单中的默认模型。
+`type` 必填，且只能传一次。缺少参数、重复传参或使用其他类型都会返回 HTTP 400。服务端用当前配置的网关和密钥请求 `GET /v1/models`，按类型筛选、去重后返回 `models`、`defaultModel` 和 `source: "upstream"`。每次请求都重新获取目录，提交生成任务前也会校验所选模型。上游请求失败或响应格式错误时返回 HTTP 502。
 
-上游失败、格式错误或没有可用图片模型时返回 HTTP 502 和明确错误，不使用本地静态列表兜底。该列表只表示上游声明的图像生成能力，并不证明每个模型都支持参考图编辑、蒙版和全部尺寸；这些能力需分别实际验证。
+- `image` 选择 `supported_endpoint_types` 包含 `image-generation` 的模型。只有整个列表都没有声明该字段时，才按已知图片模型名称识别。优先选择 `OPENAI_IMAGE_MODEL`，缺失时取第一项。响应还包含参考图上限 `maxReferenceImages`。没有可用图片模型时返回 HTTP 502。
+- `video` 从上游目录选出 `video-models.mjs` 中已适配的型号，以及 `supported_endpoint_types` 明确含有 `video-generation` 或 `/v1/videos` 的型号。通用的 `openai` 标记无法单独证明视频能力。优先选择 `MiniMax-H3`，缺失时取第一项。没有可用视频模型时返回空列表、空默认值和 `message` 提示。
+
+图片模型响应示例
 
 ```json
 {
@@ -115,7 +118,7 @@ Wan 2.7 的官方原生图像编辑使用多模态 `input.messages`，局部编�
 使用 `multipart/form-data` 传入：
 
 - `prompt`：必填，去除首尾空白后不能为空，最多 2000 个字符。
-- `model`：前端始终显式传入从 `/api/image-models` 获取的模型；直接调用接口时可省略，此时由服务端 `OPENAI_IMAGE_MODEL` 决定。仅支持 `/api/image-models` 返回的模型。
+- `model`：前端传入从 `/api/models?type=image` 获取的图片模型。直接调用时可省略，服务端使用当前目录中的默认模型。
 - `size`：可省略，默认 `auto`；也可传已选图片模型支持的 `WIDTHxHEIGHT`。除 `auto` 外，宽高必须都是 16 的倍数，比例在 1:3～3:1，最长边不超过 3840px，总像素为 655,360～8,294,400。
 - `images`：可选的一个或多个参考图片。是否存在参考图就是服务端选择“生成”或“编辑”的唯一依据，不接受客户端 `mode`。
 
@@ -136,21 +139,39 @@ npm test           # 自动构建前端，运行全部测试；使用模拟上�
 
 - `index.js`：本机服务入口，挂载路由和静态资源。
 - `workspaces.json`：前端主导航和服务端页面路由共用的路径与名称。
+- `model-catalog.js` 负责网关配置、查询模型目录及按图片和视频类型筛选。
 - `image-api.js`、`image-request.js`、`image-uploads.js`、`image-stream.js`：图片路由、模型与请求校验、上传和流式响应。
-- `editor-models.js`、`minimax-video.js`、`video-artifacts.js`：编辑模型、视频任务与本地存储。
+- `editor-models.js` 管理图片编辑所需的本地模型。
+- `video-models.mjs` 为模型目录、表单和服务端校验提供共用的型号及参数配置。
+- `video-api.js` 管理视频任务，`video-protocols.js` 适配上游的创建与查询协议，`video-artifacts.js` 保存成片。
 - `frontend/src/`：工作台、共享模型列表和图片流处理、浏览器图片与 PDF 工具、历史记录。
 - `frontend/dist/`：可重新构建的前端输出，不纳入版本管理。
 
-## MiniMax 视频工作台
+## 视频生成 `/video`
 
-访问 `/video`，支持文字描述或单张参考图生成视频、模型选择、任务状态、自动保存成片、本地预览及下载。沿用当前图片服务的服务端 Key 和网关配置，浏览器不会接触 Key。
+工作台支持文生视频和单张参考图生成视频，沿用图片服务的网关和服务端密钥。页面通过 `GET /api/models?type=video` 加载可选模型。模型出现在目录中仅表示当前密钥能看到该型号，生成还需要网关为它配置匹配的渠道和任务接口。
 
-- 模型从当前 Key 的 `/v1/models` 动态读取，仅显示 `MiniMax-H3`、`MiniMax-H3-Highspeed`、`MiniMax-H3-Lite` 和 `MiniMax-H3-Max` 中可用的型号。目录可见只代表授权可见，实际生成能力仍需以真实调用为准。
-- H3 使用原生异步接口：`POST /v2/video_generation` 创建一次任务，`GET /v2/query/video_generation/:task_id` 查询结果。不能使用模型广场自动生成的 Chat Completions 示例，视频模型会被发到聊天适配器而报 `unknown model`。画幅、时长和清晰度分别通过 `ratio`、`duration`、`resolution` 字段提交；H3 提供 768P / 2K，Highspeed / Lite / Max 提供 480P / 768P。H3 / Highspeed / Lite 为 4–15 秒，Max 为 5–15 秒，滑块按整数秒选择。
-- 参考图支持 JPG、PNG、WebP，最大 10MB；发送前自动校正方向，等比缩至最长边 1920 像素并编码为 JPEG，不裁切。首帧图生模式使用 `ratio: adaptive`，画幅跟随参考图；固定画幅只用于文生视频。上游回传的 `ratio` 可能只是请求值，实际成片尺寸以视频元数据为准。
+| 页面选项 | 提交的模型 ID | 时长（整数秒） | 清晰度 |
+| --- | --- | --- | --- |
+| MiniMax-H3 | `MiniMax-H3` | 4–15 | 768P、2K |
+| MiniMax-H3-Highspeed、MiniMax-H3-Lite | `MiniMax-H3-Highspeed`、`MiniMax-H3-Lite` | 4–15 | 480P、768P |
+| MiniMax-H3-Max | `MiniMax-H3-Max` | 5–15 | 480P、768P |
+| HappyWan | `happywan` | 2–45 | 480P、720P、1080P |
+| Wan 3.0 | `wan3.0-video` | 2–30 | 480P、720P、1080P |
+
+浏览器向 `POST /api/video/tasks` 提交任务。上表 6 款模型都可以设置声音，默认为有声。文生视频可选 16:9、9:16、1:1、4:3、3:4、21:9。模型切换后，提交按钮上方显示实际将使用的参数。
+
+- HappyWan 和 Wan 3.0 通过哇噻的 `POST /v1/videos` 创建任务。请求使用顶层字段 `model`、`prompt`、`seconds`（字符串）、`resolution`、`ratio`、`audio`，首帧使用 `media` 数组。HappyWan 设置 `metadata.parameters.reference_task_type` 为 `auto`，Wan 3.0 设置 `prompt_extend` 为 `false`。
+- MiniMax H3 系列常规 768P 文生视频也通过 `POST /v1/videos`，发送 `seconds`、`size` 和 `metadata`。指定首帧、静音、480P 或 2K 时，改用 `POST /v2/video_generation` 发送 `content` 和整数 `duration`，静音时设置 `generate_audio` 为 `false`。每次只选一个创建接口。
+- 其他由网关明确标注支持视频生成的型号可以用默认参数文生视频。工作台只向 `POST /v1/videos` 发送 `model` 和 `prompt`。需要额外必填参数的型号还需单独适配。
+- 新任务从 V1 响应读取 `id`，从 V2 响应读取 `task_id`。服务端使用相同网关和密钥，通过 `GET /v1/videos/:id` 查询进度。状态变成 `completed` 后，用 `GET /v1/videos/:id/content` 下载 MP4。外部存储地址不会收到网关密钥。旧任务保留原查询协议。
+- 图生视频使用 `ratio: adaptive`，由模型根据首帧决定画幅。参考图支持 JPG、PNG、WebP，最大 10MB。发送前自动校正方向，等比缩至最长边不超过 1920 像素并编码为 JPEG，不裁切。两款 Wan 模型的首帧短边至少 240 像素，长短边比例不超过 8:1。
+
+### 任务与本地成片
+
 - 浏览器先获取本地任务编号，再轮询 `/api/video/tasks/:id`。最近 12 个任务保存在本浏览器，刷新页面可继续查看；提交响应丢失时通过 `/api/video/requests/:clientRequestId` 找回任务。
 - 服务端任务元数据保存在 `.cache/video-tasks/`（已忽略），不写入参考图或 API Key。创建后立即保存上游任务编号。服务运行期间每 5 秒在后台查询未完成任务，关闭浏览器后仍会继续查询和保存；重启后也会用原编号恢复查询，不会重新生成。
-- 创建任务遇到 504、连接断开或缺少上游编号时显示「结果待确认」，不会自动重试生成。接受任务后，查询失败会保留运行状态和按钮锁定，后续只重试读取状态；成功或明确失败后解锁。全局最多同时运行两个任务。
+- 创建任务遇到 503、504、连接断开或缺少上游任务编号时显示「结果待确认」，不会自动重试生成。可展开「任务信息」，用上游请求编号核对网关日志。仅有请求编号时无法查询视频进度，平台任务列表也可能没有记录。接受任务后，查询失败会保留运行状态和按钮锁定，后续只重试读取状态；成功或明确失败后解锁。全局最多同时运行两个任务。
 - 成功后自动以流式下载保存到 `output/videos/<本地任务编号>.mp4`（`output/` 已忽略），不将整段视频读入内存。只有下载完整且检查 MP4 文件头与响应长度后，才原子切换为正式文件；单文件最大 1GB，单次下载最长 10 分钟。已有成功任务会自动迁移到本地。
-- 预览使用 `/api/video/tasks/:id/video`，支持 HTTP Range 分段播放；下载使用同一路径加 `?download=1`。页面和公开任务数据不再使用上游临时签名链接，本地文件无上游签名有效期限制。保存失败可点击「重试保存」，不会重新生成；遇到 401/403/404 会先用原任务编号刷新一次链接再尝试下载。
+- 预览使用 `/api/video/tasks/:id/video`，支持 HTTP Range 分段播放；下载使用同一路径加 `?download=1`。页面和公开任务数据不再使用上游临时签名链接，本地文件无上游签名有效期限制。保存失败可点击「重试保存」，不会重新生成。新版会显示网关返回的下载错误码。旧任务使用的签名链接若返回 401/403/404，会先用原任务编号刷新一次链接再尝试下载。
 - 请一并保留 `output/videos/` 和 `.cache/video-tasks/`。删除这些目录会丢失任务记录或本地副本。

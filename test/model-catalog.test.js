@@ -33,7 +33,7 @@ test('catalog reflects the authenticated upstream image models and omits text-on
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('cache-control'), 'no-store');
     const catalog = await response.json();
-    assert.deepEqual(catalog.models, ['wan2.7-image', 'gpt-image-2.6-flare']);
+    assert.deepEqual(catalog.models, ['wan2.7-image', 'gpt-image-2.6-flare', 'MiniMax-H3-Image']);
     assert.equal(catalog.defaultModel, 'gpt-image-2.6-flare');
     assert.equal(catalog.source, 'upstream');
     assert.equal(catalog.maxReferenceImages, 4);

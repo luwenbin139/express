@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, ClipboardEvent, CSSProperties, FormEvent, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
 import { useNavigate } from "react-router-dom";
+import { h3Images } from "../../media-models.mjs";
+import ModelGuide from "./ModelGuide";
 import { useModelCatalog } from "./useModelCatalog";
 import { readImageStream, ImageStreamError, imageErrorMessage } from "./image-stream.mjs";
 import {
@@ -74,8 +76,29 @@ function formatElapsed(seconds: number) {
   return `${minutes}:${remainder.toString().padStart(2, "0")}`;
 }
 
-function getFinalImageFileName() {
-  return `ai-image-${new Date().toISOString().replace(/[:.]/g, "-")}.png`;
+// The gateway may return an expiring link even when b64_json was requested.
+// Only cache a browser-readable image. Keep the link if storage blocks CORS.
+async function cacheImageLink(image: string, signal: AbortSignal): Promise<string> {
+  if (!/^https?:/.test(image)) return image;
+  try {
+    const response = await fetch(image, {
+      credentials: "omit", referrerPolicy: "no-referrer",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+    });
+    if (!response.ok || !/^image\/(png|jpeg|webp)\b/i.test(response.headers.get("content-type") || "")) return image;
+    const blob = await response.blob();
+    if (!blob.size || blob.size > MAX_TOOL_FILE_SIZE) return image;
+    return await new Promise<string>(resolve => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(typeof reader.result === "string" ? reader.result : image);
+      reader.readAsDataURL(blob);
+    });
+  } catch { return image; }
+}
+
+function getFinalImageFileName(image: string) {
+  const extension = image.startsWith('data:image/jpeg') ? 'jpg' : image.startsWith('data:image/webp') ? 'webp' : 'png';
+  return `ai-image-${new Date().toISOString().replace(/[:.]/g, "-")}.${extension}`;
 }
 
 function clampLightboxZoom(value: number) {
@@ -115,6 +138,7 @@ export default function App({ isToolsPage }: { isToolsPage: boolean }) {
   const [status, setStatus] = useState("准备上传参考图并开始生成。");
   const [heartbeatAt, setHeartbeatAt] = useState<string | null>(null);
   const [partialImage, setPartialImage] = useState<string | null>(null);
+  const [resultModel, setResultModel] = useState("");
   const [finalImage, setFinalImage] = useState<string | null>(null);
   const [generationHistory, setGenerationHistory] = useState<GenerationHistoryEntry[]>([]);
   const [historyMessage, setHistoryMessage] = useState("");
@@ -130,6 +154,7 @@ export default function App({ isToolsPage }: { isToolsPage: boolean }) {
   const [idPhotoSpecId, setIdPhotoSpecId] = useState(ID_PHOTO_SPECS[0].id);
   const [idPhotoBackgroundId, setIdPhotoBackgroundId] = useState(ID_PHOTO_BACKGROUNDS[0].id);
   const [idPhotoMessage, setIdPhotoMessage] = useState("");
+  const [idPhotoModel, setIdPhotoModel] = useState("");
   const [isIdPhotoProcessing, setIsIdPhotoProcessing] = useState(false);
   const [transparentSource, setTransparentSource] = useState<TransparentPreview | null>(null);
   const [transparentOutput, setTransparentOutput] = useState<TransparentPreview | null>(null);
@@ -431,7 +456,7 @@ export default function App({ isToolsPage }: { isToolsPage: boolean }) {
     const sourceFile = idPhotoFileRef.current;
     const spec = ID_PHOTO_SPECS.find((item) => item.id === idPhotoSpecId) ?? ID_PHOTO_SPECS[0];
     const background = ID_PHOTO_BACKGROUNDS.find((item) => item.id === idPhotoBackgroundId) ?? ID_PHOTO_BACKGROUNDS[0];
-    if (!sourceFile || isIdPhotoProcessing) return;
+    if (!sourceFile || isIdPhotoProcessing || modelCatalogStatus !== "ready") return;
     if (!model) {
       setIdPhotoMessage("可用模型尚未加载完成，请稍后重试。");
       return;
@@ -440,6 +465,7 @@ export default function App({ isToolsPage }: { isToolsPage: boolean }) {
     idPhotoAbortRef.current?.abort();
     const controller = new AbortController();
     idPhotoAbortRef.current = controller;
+    setIdPhotoModel(model);
     setIsIdPhotoProcessing(true);
     setIdPhotoPartial(null);
     setIdPhotoOutput(null);
@@ -770,6 +796,7 @@ export default function App({ isToolsPage }: { isToolsPage: boolean }) {
     const entry: GenerationHistoryEntry = {
       id: crypto.randomUUID(),
       image,
+      model,
       prompt: historyPrompt,
       size,
       createdAt: Date.now(),
@@ -789,6 +816,7 @@ export default function App({ isToolsPage }: { isToolsPage: boolean }) {
     setSize(entry.size);
     setPartialImage(null);
     setFinalImage(entry.image);
+    setResultModel(entry.model || "");
     setState("success");
     setGenerationError(null);
     setRefinementMessage("");
@@ -821,7 +849,14 @@ export default function App({ isToolsPage }: { isToolsPage: boolean }) {
 
     const link = document.createElement("a");
     link.href = finalImage;
-    link.download = getFinalImageFileName();
+    if (/^https?:/.test(finalImage)) {
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.click();
+      setResultActionMessage("请在新页面保存原图，临时链接可能过期。");
+      return;
+    }
+    link.download = getFinalImageFileName(finalImage);
     link.click();
     setResultActionMessage("已开始下载最终图片。");
   };
@@ -925,6 +960,7 @@ export default function App({ isToolsPage }: { isToolsPage: boolean }) {
 
     const controller = new AbortController();
     abortRef.current = controller;
+    setResultModel(model);
     setState("generating");
     setElapsed(0);
     setGenerationError(null);
@@ -953,10 +989,12 @@ export default function App({ isToolsPage }: { isToolsPage: boolean }) {
         },
       });
       if (controller.signal.aborted) return false;
-      setFinalImage(image);
-      recordFinalImage(image, historyPrompt);
+      const result = h3Images.includes(model) ? await cacheImageLink(image, controller.signal) : image;
+      if (controller.signal.aborted) return false;
+      setFinalImage(result);
+      recordFinalImage(result, historyPrompt);
       setState("success");
-      setStatus("生成完成，可以保存结果或再次尝试。");
+      setStatus(/^https?:/.test(result) ? "已生成临时链接，请及时下载。链接过期后，历史图片可能无法打开。" : "生成完成，可以保存结果或再次尝试。");
       return true;
     } catch (error) {
       // 取消后旧请求的回调不能覆盖下一次生成的状态。
@@ -1129,24 +1167,28 @@ export default function App({ isToolsPage }: { isToolsPage: boolean }) {
               disabled={isGenerating}
             />
 
-            <label className="field-label size-label" htmlFor="model">
-              图片模型
-              {modelCatalogStatus === "loading" && <span className="field-hint">正在获取…</span>}
-            </label>
-            <select
-              id="model"
-              value={model}
-              onChange={(event) => setModel(event.target.value)}
-              disabled={isGenerating || modelCatalogStatus !== "ready"}
-            >
-              {modelCatalogStatus === "loading" && <option value="">正在获取可用模型…</option>}
-              {modelCatalogStatus === "error" && <option value="">可用模型获取失败</option>}
-              {modelOptions.map((option) => (
-                <option value={option} key={option}>
-                  {option}
-                </option>
-              ))}
-            </select>
+            <div className="image-model-picker">
+              <label className="field-label size-label" htmlFor="model">
+                图片模型
+                {modelCatalogStatus === "loading" && <span className="field-hint">正在获取…</span>}
+              </label>
+              <select
+                id="model"
+                aria-describedby={modelCatalogStatus === "ready" ? "generator-model-guide" : undefined}
+                value={model}
+                onChange={(event) => setModel(event.target.value)}
+                disabled={isGenerating || modelCatalogStatus !== "ready"}
+              >
+                {modelCatalogStatus === "loading" && <option value="">正在获取可用模型…</option>}
+                {modelCatalogStatus === "error" && <option value="">可用模型获取失败</option>}
+                {modelOptions.map((option) => (
+                  <option value={option} key={option}>
+                    {option}
+                  </option>
+                ))}
+              </select>
+              {modelCatalogStatus === "ready" && <ModelGuide id="generator-model-guide" model={model} context="image" />}
+            </div>
             {modelCatalogStatus === "error" && (
               <p className="validation-message" aria-live="polite">
                 {modelCatalogMessage}
@@ -1222,6 +1264,13 @@ export default function App({ isToolsPage }: { isToolsPage: boolean }) {
               </div>
             </div>
 
+            {modelCatalogStatus === "ready" ? (
+              <ModelGuide id="portrait-model-guide" context="portrait" model={isIdPhotoProcessing ? idPhotoModel : model} />
+            ) : modelCatalogStatus === "error" ? (
+              <p className="validation-message" role="alert">
+                {modelCatalogMessage} <button className="secondary-button" type="button" onClick={reloadModels}>重试</button>
+              </p>
+            ) : <p role="status">正在加载证件照模型…</p>}
             <label className={`upload-zone ${isIdPhotoProcessing ? "is-disabled" : ""}`} htmlFor="id-photo-image">
               <input id="id-photo-image" type="file" accept="image/png,image/jpeg,image/webp" onChange={handleIdPhotoFile} disabled={isIdPhotoProcessing} />
               <span>选择正面清晰的人像</span>
@@ -1256,7 +1305,7 @@ export default function App({ isToolsPage }: { isToolsPage: boolean }) {
             </div>
 
             <div className="form-actions">
-              <button className="primary-button" type="button" onClick={() => void createIdPhoto()} disabled={!idPhotoSource || isIdPhotoProcessing}>
+              <button className="primary-button" type="button" onClick={() => void createIdPhoto()} disabled={!idPhotoSource || isIdPhotoProcessing || modelCatalogStatus !== "ready"}>
                 {isIdPhotoProcessing ? "正在生成…" : "生成证件照"}
               </button>
               {isIdPhotoProcessing && <button className="secondary-button" type="button" onClick={() => idPhotoAbortRef.current?.abort()}>取消</button>}
@@ -1279,7 +1328,7 @@ export default function App({ isToolsPage }: { isToolsPage: boolean }) {
 
                 {(idPhotoPartial || idPhotoOutput) && (
                   <article className="transparent-preview-card">
-                    <span>{idPhotoOutput ? "成品" : "生成预览"}</span>
+                    <span>{idPhotoOutput ? "成品" : "生成预览"} · {idPhotoModel}</span>
                     <button type="button" onClick={() => setLightboxImage({ src: idPhotoOutput?.previewUrl ?? idPhotoPartial ?? "", alt: idPhotoOutput?.name ?? "证件照生成预览" })} aria-label="放大查看证件照">
                       <img src={idPhotoOutput?.previewUrl ?? idPhotoPartial ?? ""} alt={idPhotoOutput ? "证件照成品" : "证件照生成预览"} />
                     </button>
@@ -1569,6 +1618,11 @@ export default function App({ isToolsPage }: { isToolsPage: boolean }) {
             </div>
           </div>
 
+          {(isGenerating || visibleResult || generationError) && (
+            <p className="image-model-note">
+              {isGenerating ? "正在使用" : finalImage ? "本图生成模型" : "请求模型"} · <strong>{resultModel || "历史未记录"}</strong>
+            </p>
+          )}
           <div className="meta-grid">
             <div>
               <span>最新心跳</span>
@@ -1650,6 +1704,7 @@ export default function App({ isToolsPage }: { isToolsPage: boolean }) {
                   maxLength={MAX_REFINEMENT_PROMPT_LENGTH}
                   disabled={isGenerating}
                 />
+                {modelCatalogStatus === "ready" && <p className="image-model-note">追加生成将使用 <strong>{model}</strong></p>}
                 <div className="refine-actions">
                   <button className="primary-button" type="submit" disabled={!canRefine}>
                     {isGenerating ? "生成中…" : "追加生成"}
@@ -1686,7 +1741,7 @@ export default function App({ isToolsPage }: { isToolsPage: boolean }) {
                     </button>
                     <div>
                       <strong>{formatHistoryTime(entry.createdAt)}</strong>
-                      <span>{entry.size}</span>
+                      <span>{entry.size}{entry.model && ` · ${entry.model}`}</span>
                       <p title={entry.prompt}>{entry.prompt || "未填写提示词"}</p>
                     </div>
                     <button className="history-delete-button" type="button" onClick={() => void removeHistoryEntry(entry.id)} aria-label={`删除 ${formatHistoryTime(entry.createdAt)} 的历史记录`}>

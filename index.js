@@ -12,6 +12,8 @@ const { MAX_UPLOAD_IMAGES } = require('./image-uploads');
 const { getModelCatalog } = require('./model-catalog');
 const { createEditorModelRouter } = require('./editor-models');
 const { createVideoRouter } = require('./video-api');
+const { createAudioRouter } = require('./audio-api');
+const { attachRealtime } = require('./audio-realtime');
 const workspaces = require('./workspaces.json');
 
 const frontend = path.join(__dirname, 'frontend/dist');
@@ -38,7 +40,7 @@ function startLocalServer({ port = Number(process.env.PORT || 3001), videoOption
     res.set('Cache-Control', 'no-store');
     const { type } = req.query;
     try {
-      const catalog = await getModelCatalog(type, type === 'video' ? videoOptions : undefined);
+      const catalog = await getModelCatalog(type, typeof type === 'string' && type.startsWith('video') ? videoOptions : undefined);
       if (type === 'image') catalog.maxReferenceImages = MAX_UPLOAD_IMAGES;
       if (type === 'video') catalog.message = catalog.models.length ? '' : '当前 API Key 没有工作台支持的视频模型';
       res.json(catalog);
@@ -48,6 +50,7 @@ function startLocalServer({ port = Number(process.env.PORT || 3001), videoOption
   });
   const video = createVideoRouter(videoOptions);
   app.use('/api/video', video);
+  app.use('/api/audio', createAudioRouter());
   app.use('/api/editor/models', createEditorModelRouter());
   app.use('/api', createImageRouter());
   app.use(express.static(frontend));
@@ -56,6 +59,10 @@ function startLocalServer({ port = Number(process.env.PORT || 3001), videoOption
   });
 
   const server = app.listen(port, '127.0.0.1', () => video.start());
+  const closeRealtime = attachRealtime(server);
+  // Upgraded sockets would otherwise keep server.close() waiting for the idle timeout.
+  const close = server.close.bind(server);
+  server.close = callback => { closeRealtime(); return close(callback); };
   server.once('close', () => { void video.close(); });
   return server;
 }

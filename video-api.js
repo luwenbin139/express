@@ -7,6 +7,7 @@ const multer = require('multer');
 const sharp = require('sharp');
 const { saveVideoArtifact } = require('./video-artifacts');
 const { getModelCatalog, videoProviderSnapshot } = require('./model-catalog');
+const { promptModel, upscaleModel, videoTools, canRegenerate } = require('./media-models.mjs');
 const { videoProfile } = require('./video-models.mjs');
 const { videoProtocol, videoSubmission } = require('./video-protocols');
 const { readErrorBody, safeDiagnostic } = require('./upstream-diagnostics');
@@ -88,7 +89,7 @@ function createVideoRouter({ resolveProvider, fetchUpstream = (...args) => fetch
         task.status = 'uncertain';
         task.message = '服务重启，无法确认上次生成结果。请先查看平台任务与使用日志，避免重复扣费。';
       }
-      if (task.status === 'succeeded') {
+      if (task.model !== promptModel && task.status === 'succeeded') {
         task.upstreamVideoUrl = safeUrl(task.upstreamVideoUrl) || safeUrl(task.videoUrl);
         delete task.videoUrl;
         if (localFileExists(task)) {
@@ -120,7 +121,7 @@ function createVideoRouter({ resolveProvider, fetchUpstream = (...args) => fetch
     const task = ID.test(req.params.id) && tasks.get(req.params.id);
     if (!task) return res.status(404).json({ message: '未找到这个视频任务，请核对任务编号' });
     if (task.upstreamTaskId && !['succeeded', 'failed'].includes(task.status)) await refreshTask(task);
-    if (task.status === 'succeeded') {
+    if (task.model !== promptModel && task.status === 'succeeded') {
       if (task.videoStorage === 'saved' && !localFileExists(task)) {
         delete task.videoUrl; delete task.videoStorage;
       }
@@ -145,6 +146,7 @@ function createVideoRouter({ resolveProvider, fetchUpstream = (...args) => fetch
   router.post('/tasks/:id/save', (req, res) => {
     const task = ID.test(req.params.id) && tasks.get(req.params.id);
     if (!task) return res.status(404).json({ message: '未找到这个视频任务' });
+    if (task.model === promptModel) return res.status(409).json({ message: '提示词任务不包含视频' });
     if (task.status !== 'succeeded') return res.status(409).json({ message: '视频尚未生成完成' });
     if (task.videoStorage === 'saved' && localFileExists(task)) return res.json(publicTask(task));
     void archiveTask(task);
@@ -177,7 +179,7 @@ function createVideoRouter({ resolveProvider, fetchUpstream = (...args) => fetch
 
   async function runTask(task, provider, image) {
     try {
-      task.status = 'running'; task.message = '正在向视频服务创建任务'; await save(task);
+      task.status = 'running'; task.message = task.model === promptModel ? '正在提交提示词优化任务' : '正在向视频服务创建任务'; await save(task);
       const request = videoSubmission(task, image);
       const response = await fetchUpstream(`${provider.baseUrl}${request.path}`, {
         method: 'POST', redirect: 'error',
@@ -196,10 +198,10 @@ function createVideoRouter({ resolveProvider, fetchUpstream = (...args) => fetch
         task.status = 'uncertain'; task.message = '视频服务未返回有效任务编号，请先核对平台任务与使用日志，避免重复生成。'; return;
       }
       // Make the accepted ID durable before exposing it to any status query.
-      const accepted = { ...task, upstreamTaskId: taskId, message: '视频任务已创建，正在生成，请耐心等待' };
+      const accepted = { ...task, upstreamTaskId: taskId, message: task.model === promptModel ? '正在优化提示词，请稍候' : '视频任务已创建，正在生成，请耐心等待' };
       await save(accepted); Object.assign(task, accepted);
     } catch (error) {
-      task.status = 'uncertain'; task.message = '创建视频任务时连接中断或返回异常，请先核对平台任务与使用日志，避免重复生成。';
+      task.status = 'uncertain'; task.message = '创建任务时连接中断或返回异常，请先核对平台任务与使用日志，避免重复生成。';
       task.detail = safeDiagnostic(error.message || error, provider.apiKey);
     } finally {
       try { await save(task); } catch { task.message += ' 本地任务记录保存失败，请保留任务编号。'; }
@@ -223,12 +225,20 @@ function createVideoRouter({ resolveProvider, fetchUpstream = (...args) => fetch
         if (provider.baseUrl !== task.providerBaseUrl) {
           task.status = 'uncertain'; task.message = '视频服务地址已变更，请切回原服务后查询这个任务。'; return;
         }
-        const response = await queryVideo(task, provider);
+        let response = await queryVideo(task, provider);
+        // Some gateways expose regeneration only through the native H3 query endpoint.
+        // Read the accepted ID there without ever repeating the paid POST.
+        if (task.model === upscaleModel && task.protocol === 'wasai' && [404, 405].includes(response.status)) {
+          await response.body?.cancel();
+          const native = { ...task, protocol: 'minimax-v2' };
+          response = await queryVideo(native, provider);
+          if (response.ok) task.protocol = native.protocol;
+        }
         if (!response.ok) {
           const failure = await upstreamFailure(response, provider.apiKey);
           task.detail = failure.detail;
           // Query failures do not mean an accepted generation failed. Keep its button locked.
-          task.message = `视频状态查询暂时失败（HTTP ${response.status}），正在继续查询；不会重新创建任务。`;
+          task.message = `任务状态查询暂时失败（HTTP ${response.status}），正在继续查询；不会重新创建任务。`;
           return;
         }
         const payload = await response.json();
@@ -237,13 +247,22 @@ function createVideoRouter({ resolveProvider, fetchUpstream = (...args) => fetch
         // A terminal task error is not a transient failure to read its status.
         if (hasBusinessError(payload) && !['failed', 'cancelled'].includes(remote?.status)) {
           task.detail = failureFields(JSON.stringify(payload), provider.apiKey).detail;
-          task.message = '视频状态查询暂时失败，请稍后刷新；不会重新创建任务。'; return;
+          task.message = '任务状态查询暂时失败，请稍后刷新；不会重新创建任务。'; return;
         }
         if (!remote || !['queued', 'running', 'succeeded', 'failed', 'cancelled'].includes(remote.status)) {
           task.status = 'uncertain'; task.message = '视频服务返回了无法识别的任务状态，请刷新状态或查看平台任务日志。'; return;
         }
         delete task.detail;
         if (remote.status === 'succeeded') {
+          if (task.model === promptModel) {
+            const output = remote.content?.prompt;
+            if (typeof output !== 'string' || !output.trim()) {
+              task.status = 'uncertain'; task.message = '任务已完成但没有返回优化后的提示词，请核对任务信息。'; return;
+            }
+            task.output = output.trim().slice(0, 24000);
+            if (output.trim().length > 24000) task.detail = '提示词过长，仅保留前 24000 字。';
+            task.status = 'succeeded'; task.message = '提示词已优化，可查看并应用'; return;
+          }
           if (!protocol.contentPath) {
             const url = resultVideoUrl(remote);
             if (!url) { task.status = 'uncertain'; task.message = '上游任务已完成，但没有返回有效的视频链接，请查看平台任务日志。'; return; }
@@ -252,13 +271,17 @@ function createVideoRouter({ resolveProvider, fetchUpstream = (...args) => fetch
           task.status = 'succeeded'; task.message = '视频已生成，正在保存到本地';
           void archiveTask(task);
         } else if (remote.status === 'failed' || remote.status === 'cancelled') {
-          task.status = 'failed'; task.message = remote.status === 'cancelled' ? '上游视频任务已取消' : '上游视频任务生成失败，请查看上游详情。';
+          task.status = 'failed';
+          task.message = task.model === promptModel ? '提示词优化失败或已取消，请查看上游详情。'
+            : remote.status === 'cancelled' ? '上游视频任务已取消' : '上游视频任务生成失败，请查看上游详情。';
           Object.assign(task, failureFields(JSON.stringify({ error: remote.error || { message: task.message } }), provider.apiKey));
         } else {
-          task.status = remote.status; task.message = remote.status === 'queued' ? '视频任务正在上游排队，请耐心等待' : '正在生成视频，请耐心等待';
+          task.status = remote.status;
+          task.message = task.model === promptModel ? '正在优化提示词，请稍候'
+            : remote.status === 'queued' ? '视频任务正在上游排队，请耐心等待' : '正在生成视频，请耐心等待';
         }
       } catch (error) {
-        task.message = '视频状态暂时无法查询，请稍后刷新；不会重新创建任务。';
+        task.message = '任务状态暂时无法查询，请稍后刷新；不会重新创建任务。';
         task.detail = safeDiagnostic(error.message || error, provider?.apiKey || '');
       } finally {
         try { await save(task); } catch { task.message += ' 本地任务记录保存失败，请保留任务编号。'; }
@@ -344,7 +367,7 @@ function createVideoRouter({ resolveProvider, fetchUpstream = (...args) => fetch
     if (stopped) return;
     await Promise.allSettled([...tasks.values()].map(async task => {
       if (task.upstreamTaskId && ['queued', 'running', 'uncertain'].includes(task.status)) await refreshTask(task);
-      if (task.status === 'succeeded' && (!task.videoStorage || task.videoStorage === 'saving')) await archiveTask(task);
+      if (task.model !== promptModel && task.status === 'succeeded' && (!task.videoStorage || task.videoStorage === 'saving')) await archiveTask(task);
     }));
     if (!stopped) workerTimer = setTimeout(work, workerIntervalMs).unref();
   }
@@ -361,19 +384,28 @@ function createVideoRouter({ resolveProvider, fetchUpstream = (...args) => fetch
   router.post('/tasks', (req, res) => uploads.single('reference')(req, res, async uploadError => {
     if (uploadError) return res.status(uploadError.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ message: uploadError.code === 'LIMIT_FILE_SIZE' ? '参考图不能超过 10MB' : '上传内容不正确，只能上传一张参考图' });
     try {
-      const { model, duration, resolution, aspectRatio: submittedAspectRatio, clientRequestId } = req.body || {};
+      const { model, duration, resolution, aspectRatio: submittedAspectRatio, clientRequestId, sourceId } = req.body || {};
+      const optimize = model === promptModel;
+      const upscale = model === upscaleModel;
+      const source = upscale && ID.test(sourceId) ? tasks.get(sourceId) : undefined;
+      const invalidSource = upscale
+        ? req.file || [duration, resolution, submittedAspectRatio, req.body.prompt].some(v => v !== undefined)
+        : sourceId !== undefined;
+      if (invalidSource || (optimize && resolution !== undefined) || (videoTools.includes(model) && req.body.audio !== undefined)) {
+        return res.status(400).json({ message: '视频辅助任务参数不正确' });
+      }
       const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
-      const profile = videoProfile(model);
+      const profile = videoProfile(optimize ? 'MiniMax-H3' : model);
       const audioValue = req.body?.audio ?? 'true';
       if (!['true', 'false'].includes(audioValue)) return res.status(400).json({ message: '请选择是否生成声音' });
-      const audio = profile ? audioValue === 'true' : undefined;
-      if (typeof model !== 'string' || !model.trim() || !prompt || prompt.length > 4000 || !ID.test(clientRequestId || '')) {
+      const audio = profile && !optimize ? audioValue === 'true' : undefined;
+      if (typeof model !== 'string' || !model.trim() || (!upscale && !prompt) || prompt.length > 4000 || !ID.test(clientRequestId || '')) {
         return res.status(400).json({ message: '请填写有效的提示词、模型和视频参数（提示词最多 4000 字）' });
       }
       if (!profile && (req.file || [duration, resolution, submittedAspectRatio, req.body.audio].some(v => v !== undefined))) {
         return res.status(400).json({ message: '该模型仅支持使用默认参数文生视频' });
       }
-      if (profile && (!profile.resolutions.includes(resolution) || !(profile.ratios.includes(submittedAspectRatio) || (req.file && submittedAspectRatio === 'adaptive')))) {
+      if (profile && ((!optimize && !profile.resolutions.includes(resolution)) || !(profile.ratios.includes(submittedAspectRatio) || (req.file && submittedAspectRatio === 'adaptive')))) {
         return res.status(400).json({ message: `${model} 不支持所选的清晰度或画幅` });
       }
       const aspectRatio = req.file ? 'adaptive' : submittedAspectRatio;
@@ -382,7 +414,7 @@ function createVideoRouter({ resolveProvider, fetchUpstream = (...args) => fetch
         return res.status(400).json({ message: `${model} 的时长需为 ${profile.minDuration}–${profile.maxDuration} 秒的整数` });
       }
       // Older submissions defaulted to sound. Preserve their fingerprints on duplicate requests.
-      const fingerprint = crypto.createHash('sha256').update(JSON.stringify({ model, prompt, duration, resolution, aspectRatio, audio: audio === false ? false : undefined })).update(req.file?.buffer || '').digest('hex');
+      const fingerprint = crypto.createHash('sha256').update(JSON.stringify({ model, prompt, duration, resolution, aspectRatio, sourceId, audio: audio === false ? false : undefined })).update(req.file?.buffer || '').digest('hex');
       function existing() { return [...tasks.values()].find(task => task.clientRequestId === clientRequestId); }
       function reuse(task) { return task.fingerprint === fingerprint ? res.status(200).json(publicTask(task)) : res.status(409).json({ message: '这个提交编号已经用于另一个任务，请重新提交' }); }
       if (existing()) return reuse(existing());
@@ -405,12 +437,20 @@ function createVideoRouter({ resolveProvider, fetchUpstream = (...args) => fetch
         } catch { return res.status(400).json({ message: '参考图无法读取或像素过大，请换一张图片' }); }
       }
       const provider = videoProviderSnapshot(resolveProvider);
-      const { models } = await getModelCatalog('video', { provider, fetchUpstream });
+      if (upscale && !canRegenerate(source)) {
+        return res.status(400).json({ message: '请选取最近 7 天已生成的 MiniMax-H3 768P 视频' });
+      }
+      if (source && provider.baseUrl !== source.providerBaseUrl) return res.status(400).json({ message: '请切回原任务的网关' });
+      const { models } = await getModelCatalog(videoTools.includes(model) ? 'video-tools' : 'video', { provider, fetchUpstream });
       if (!models.includes(model)) return res.status(400).json({ message: '当前 API Key 未授权这个视频模型，请刷新模型列表' });
       // A concurrent duplicate may have completed catalog/image validation while we awaited it.
       if (existing()) return reuse(existing());
       if ([...tasks.values()].filter(task => ACTIVE.has(task.status)).length >= 2) return res.status(429).json({ message: '已有两个视频任务正在生成，请稍后再提交' });
       const task = { id: crypto.randomUUID(), clientRequestId, fingerprint, status: 'queued', message: '任务已提交，即将开始生成', protocol: 'wasai', audio, providerBaseUrl: provider.baseUrl, model, prompt, duration: durationSeconds, resolution, aspectRatio, hasReference: Boolean(image), createdAt: Date.now(), updatedAt: Date.now() };
+      if (source) Object.assign(task, {
+        sourceId, sourceTaskId: source.upstreamTaskId, prompt: source.prompt, resolution: '2K',
+        aspectRatio: source.aspectRatio, duration: source.duration, audio: source.audio, hasReference: source.hasReference,
+      });
       tasks.set(task.id, task);
       try { await save(task); } catch (error) { tasks.delete(task.id); throw error; }
       res.status(202).json(publicTask(task));

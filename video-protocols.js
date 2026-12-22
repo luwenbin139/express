@@ -1,8 +1,23 @@
+const { promptModel, upscaleModel } = require('./media-models.mjs');
 const { videoProfile } = require('./video-models.mjs');
 
-// Wasai accepts two submission formats. Both use the same Videos API for status and media.
+function h3Content(prompt, image) {
+  const content = [{ type: 'text', text: prompt }];
+  if (image) content.push({ type: 'image_url', image_url: { url: image }, role: 'first_frame' });
+  return content;
+}
+
+// Pick one submission format per task. Read-only status adapters are selected separately.
 function videoSubmission(task, image) {
   const { model, prompt, resolution, duration, aspectRatio: ratio, audio } = task;
+  if (model === promptModel) {
+    return { path: '/v2/h3_context_ir', idField: 'task_id',
+      body: { model: 'MiniMax-H3', content: h3Content(prompt, image), duration, ratio } };
+  }
+  if (model === upscaleModel) {
+    return { path: '/v2/video_regeneration', idField: 'task_id',
+      body: { model: 'MiniMax-H3', source_task_id: task.sourceTaskId, resolution: '2K' } };
+  }
   const profile = videoProfile(model);
   if (!profile) return { path: '/v1/videos', body: { model, prompt }, idField: 'id' };
   const body = { model, prompt, seconds: String(duration) };
@@ -13,8 +28,7 @@ function videoSubmission(task, image) {
     else body.prompt_extend = false;
   } else if (profile.family === 'h3') {
     if (image || resolution !== '768P' || !audio) {
-      const content = [{ type: 'text', text: prompt }];
-      if (image) content.push({ type: 'image_url', image_url: { url: image }, role: 'first_frame' });
+      const content = h3Content(prompt, image);
       const native = { model, content, duration, resolution, ratio };
       if (!audio) native.generate_audio = false;
       return { path: '/v2/video_generation', body: native, idField: 'task_id' };
@@ -35,7 +49,7 @@ const videos = {
   result: payload => ({ status: gatewayStatuses.get(payload?.status), error: payload?.error }),
 };
 
-// Read-only adapters for existing saved tasks. Never resubmit to migrate a task.
+// Read-only adapters for native and legacy tasks. Never resubmit to migrate a task.
 const dashScopeStatuses = new Map([
   ['PENDING', 'queued'], ['RUNNING', 'running'], ['SUCCEEDED', 'succeeded'],
   ['FAILED', 'failed'], ['CANCELED', 'cancelled'], ['CANCELLED', 'cancelled'],
@@ -54,10 +68,11 @@ const dashScope = {
 };
 const miniMax = {
   queryPath: id => '/v2/query/video_generation/' + encodeURIComponent(id),
-  result: payload => payload?.task,
+  result: payload => payload?.task ?? payload,
 };
 
 function videoProtocol(task) {
+  if (task.model === promptModel) return miniMax;
   if (task.protocol === 'wasai') return videos;
   if (task.protocol === 'dashscope') return dashScope;
   if (!task.protocol || task.protocol === 'minimax-v2') return miniMax;

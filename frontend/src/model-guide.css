@@ -1,0 +1,37 @@
+.model-guide {
+  --guide-color: #235f55;
+  --guide-surface: #f0f6f3;
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 9px;
+  background: var(--guide-surface);
+  color: #394943;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.65;
+  font-weight: 400;
+}
+.model-guide-title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 9px;
+  align-items: baseline;
+  color: var(--guide-color);
+}
+.model-guide-title span { font-size: 12px; }
+.model-guide-title strong { font-size: 14px; }
+.model-guide-summary { margin-top: 4px; }
+.model-guide-specs { color: var(--guide-color); font-size: 12px; margin-top: 5px; }
+.model-guide-editor { padding: 10px; font-size: 12px; }
+.model-guide-audio { margin-top: -10px; }
+.video-studio-app .model-guide {
+  --guide-color: #59459b;
+  --guide-surface: #f6f4fd;
+  color: #524d64;
+}
+.model-guide-tool { flex: 1 0 100%; font-size: 12px; margin-top: 0; padding: 9px 12px; }
+.model-guide-tool .model-guide-title strong { font-size: 13px; }
+.model-guide-tool .model-guide-summary { margin-top: 2px; }
+.model-guide-tool .model-guide-specs { margin-top: 3px; }
+.image-model-picker select { width: 100%; }
+.image-model-note { color: var(--violet); font-size: 13px; overflow-wrap: anywhere; line-height: 1.55; }

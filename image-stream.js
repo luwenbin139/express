@@ -2,6 +2,7 @@ const { readErrorBody, safeDiagnostic } = require("./upstream-diagnostics");
 const { compressReferenceImages } = require("./image-reference-compressor");
 const { createImageGenerationPayload, createImageEditFormData } = require("./image-request");
 
+const { h3Images } = require("./media-models.mjs");
 const IMAGE_REQUEST_TIMEOUT_MS = 12 * 60 * 1000;
 // 图片编辑使用上游 SSE，允许只有完成事件、没有阶段性预览；保留独立的请求超时。
 const IMAGE_EDIT_REQUEST_TIMEOUT_MS = 3 * 60 * 1000;
@@ -394,7 +395,7 @@ async function submitImageRequest(request, res, metrics) {
   const url = new URL(`${request.provider.baseUrl}${request.endpoint}`);
   const context = createImagesStreamContext(request, res, metrics);
   let timedOut = false;
-  const requestTimeoutMs = request.operation === "edit" ? IMAGE_EDIT_REQUEST_TIMEOUT_MS : IMAGE_REQUEST_TIMEOUT_MS;
+  const requestTimeoutMs = request.operation === "edit" && !h3Images.includes(request.model) ? IMAGE_EDIT_REQUEST_TIMEOUT_MS : IMAGE_REQUEST_TIMEOUT_MS;
   const timeout = setTimeout(() => {
     timedOut = true;
     controller.abort();
@@ -410,7 +411,7 @@ async function submitImageRequest(request, res, metrics) {
   try {
     const headers = {
       Authorization: `Bearer ${request.provider.apiKey}`,
-      Accept: "text/event-stream, application/json",
+      Accept: h3Images.includes(request.model) ? "application/json" : "text/event-stream, application/json",
     };
     let body;
 
@@ -423,6 +424,7 @@ async function submitImageRequest(request, res, metrics) {
 
     const upstreamResponse = await fetch(url, {
       method: "POST",
+      redirect: "error",
       headers,
       body,
       signal: controller.signal,

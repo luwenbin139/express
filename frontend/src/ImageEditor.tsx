@@ -1,3 +1,4 @@
+import ModelGuide from './ModelGuide';
 import { useModelCatalog } from './useModelCatalog';
 import { imageErrorMessage } from './image-stream.mjs';
 import { useEffect, useRef, useState } from 'react';
@@ -29,7 +30,7 @@ export default function ImageEditor() {
   const [tool, setTool] = useState<Tool>('select'), [brush, setBrush] = useState(32), [zoom, setZoom] = useState(1);
   const [processing, setProcessing] = useState(false), [modelProcessing, setModelProcessing] = useState(false);
   const aiAbort = useRef<AbortController | null>(null);
-  const { models, model, setModel, modelError, reloadModels } = useModelCatalog('image');
+  const { models, model, setModel, modelError, reloadModels } = useModelCatalog('image', true);
   const [instruction, setInstruction] = useState('');
   const [busy, setBusy] = useState(false), [message, setMessage] = useState('导入一张成品图，开始擦字、改字或抠图。'), [error, setError] = useState('');
   const [color, setColor] = useState('#ffffff'), [hasMask, setHasMask] = useState(false), [style, setStyle] = useState<TextStyle>(DEFAULT_TEXT);
@@ -230,9 +231,9 @@ export default function ImageEditor() {
     try {
       const result = await editRegion(source, mask, instruction, model, text => { if (alive.current) setMessage(text); }, controller.signal);
       if (!alive.current || controller.signal.aborted) return;
-      const layer = Object.assign(editorReplacement(result.patch, result.mask, result.x, result.y), { editorName: `局部修改：${instruction.trim().slice(0, 24)}`, editorKind: 'replacement' });
+      const layer = Object.assign(editorReplacement(result.patch, result.mask, result.x, result.y), { editorName: `局部修改 · ${model} · ${instruction.trim().slice(0, 24)}`, editorKind: 'replacement' });
       editor.current.add(layer); setTool('select'); clearMask(); capture(); editor.current.requestRenderAll();
-      setMessage('局部修改已覆盖原选区，选区外保持不变。结果在独立图层，可撤销或删除。');
+      setMessage(`${model} 已修改选区，选区外保持不变。结果在独立图层，可撤销或删除。`);
     } catch (reason) {
       if (controller.signal.aborted) { if (alive.current) setMessage('已取消局部修改，当前图片保持不变。'); }
       else { if (alive.current) setMessage('局部修改未完成，当前图片和选区已保留，可重试。'); throw reason; }
@@ -266,7 +267,7 @@ export default function ImageEditor() {
           <button disabled={!size || busy} aria-pressed={tool === 'cover'} onClick={() => { if (tool === 'region') clearMask(); setTool('cover'); }}><span aria-hidden="true">▧</span>纯色覆盖</button>
           <button disabled={!size || busy} onClick={() => process('cutout')}><span aria-hidden="true">◌</span>一键抠图</button>
         </div>
-        <p className="ie-hint">擦字、覆盖和抠图只处理底图，新增图层会保留。</p>
+        <p className="ie-hint">LaMa 擦字会修复涂抹区域的背景，U²-Net 轻量版抠图会分离主体。两者都在本机处理底图，保留新增图层。</p>
         {(tool === 'repair' || tool === 'cover' || tool === 'sample') && <div className="ie-tool-options">
           <label htmlFor="ie-brush">涂抹大小 <span>{brush} px</span></label><input id="ie-brush" type="range" min="4" max="180" value={brush} disabled={busy} onChange={event => setBrush(Number(event.target.value))} />
           <p className="ie-hint">涂满旧字和边缘，尽量避开要保留的内容。</p>
@@ -286,11 +287,12 @@ export default function ImageEditor() {
         <section><p className="ie-section-label">03 / 模型局部修改</p>
           <button className="ie-full ie-region-button" disabled={!size || busy} aria-pressed={tool === 'region'} onClick={() => { clearMask(); setTool('region'); setMessage('在画布上拖出矩形选区，再填写要求并生成。'); }}>▣ 框选修改区域</button>
           <p className="ie-hint">拖动框选橙色区域，模型将看到当前可见画面；返回结果只覆盖选区，保留其他区域和已有图层。</p>
-          <div className="ie-field"><label htmlFor="ie-model">图片模型</label><select id="ie-model" value={model} disabled={busy || !models.length} onChange={event => setModel(event.target.value)}>{!models.length && <option value="">{modelError ? '模型列表获取失败' : '正在加载模型…'}</option>}{models.map(item => <option key={item} value={item}>{item}</option>)}</select></div>
+          <div className="ie-field"><label htmlFor="ie-model">图片模型</label><select id="ie-model" aria-describedby={models.length ? "editor-model-guide" : undefined} value={model} disabled={busy || !models.length} onChange={event => setModel(event.target.value)}>{!models.length && <option value="">{modelError ? '模型列表获取失败' : '正在加载模型…'}</option>}{models.map(item => <option key={item} value={item}>{item}</option>)}</select></div>
+          {models.length > 0 && <ModelGuide model={model} id="editor-model-guide" context="editor" />}
           {modelError && <div className="ie-model-error" role="alert">{modelError}<button disabled={busy} onClick={reloadModels}>重新加载模型</button></div>}
           <div className="ie-field"><label htmlFor="ie-instruction">局部修改要求</label><textarea id="ie-instruction" rows={4} maxLength={10000} value={instruction} disabled={busy} onChange={event => setInstruction(event.target.value)} placeholder="例如：把选区中的红色衣服改成蓝色，保留纹理和光影。" /></div>
           <div className="ie-inline-actions"><button disabled={!hasMask || busy} onClick={clearMask}>清除选区</button><span className="ie-selection-status">{hasMask ? '已选中区域' : '尚未选择区域'}</span></div>
-          <button className="ie-primary ie-full" disabled={!size || !hasMask || !instruction.trim() || !model || busy} onClick={refineRegion}>生成并覆盖选区</button>
+          <button className="ie-primary ie-full" disabled={!size || !hasMask || !instruction.trim() || !models.includes(model) || busy} onClick={refineRegion}>生成并覆盖选区</button>
           {modelProcessing && <button className="ie-full" onClick={() => aiAbort.current?.abort()}>取消局部修改</button>}
           <p className="ie-hint">调用已配置的图片 API，会上传当前画面与选区蒙版；费用取决于模型服务商。</p>
         </section>

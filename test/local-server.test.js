@@ -36,7 +36,7 @@ test('old WeChat endpoint is gone', async () => {
 test('binds only to loopback and serves every local workspace', async () => {
   const root = await base();
   assert.equal(server.address().address, '127.0.0.1');
-  for (const route of ['/', '/generator', '/editor', '/editor/', '/tools', '/video']) {
+  for (const route of ['/', '/generator', '/editor', '/editor/', '/tools', '/video', '/audio']) {
     const response = await fetch(root + route);
     assert.equal(response.status, 200, route);
     assert.match(await response.text(), /id="root"/);

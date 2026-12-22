@@ -91,3 +91,20 @@ test('editor rejects a non-transparent mask and forged PNG headers before sendin
     assert.match((await response.json()).message, expected);
   }
 });
+
+test('H3 cannot silently discard a mask or bill an ordinary reference edit', async t => {
+  const model = 'MiniMax-H3-Image';
+  let edits = 0;
+  global.fetch = async url => {
+    if (String(url).endsWith('/v1/models')) return Response.json({ data: [{ id: model }] });
+    edits++;
+    return Response.json({});
+  };
+  t.after(() => { global.fetch = realFetch; });
+  const response = await realFetch(`${await base()}/api/editor/refine-image-stream`, {
+    method: 'POST', body: form([32, 32], model),
+  });
+  assert.equal(response.status, 400);
+  assert.match(await response.text(), /不支持蒙版/);
+  assert.equal(edits, 0);
+});

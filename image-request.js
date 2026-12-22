@@ -1,4 +1,5 @@
 const { DEFAULT_IMAGE_MODEL, getModelCatalog, resolveModelProvider } = require("./model-catalog");
+const { h3Images } = require("./media-models.mjs");
 const CUSTOM_IMAGE_SIZE_PATTERN = /^(\d+)x(\d+)$/;
 const MIN_CUSTOM_IMAGE_PIXELS = 655_360;
 const MAX_CUSTOM_IMAGE_PIXELS = 8_294_400;
@@ -13,6 +14,9 @@ async function validateImageModelRequest(request, maxPromptChars = 2000) {
   try {
     const catalog = await getModelCatalog("image", { provider: request.provider });
     if (!request.explicitModel) request.model = catalog.defaultModel;
+    if (request.mask && h3Images.includes(request.model)) {
+      return { message: '该模型不支持蒙版，请在图片生成页使用参考图编辑', statusCode: 400, errorStage: 'model' };
+    }
     return validateModel(request.model, catalog.models);
   } catch (error) {
     return { message: error.message, statusCode: 502, errorStage: "model_catalog" };
@@ -47,6 +51,9 @@ function isAllowedImageSize(value) {
 }
 
 function createImageGenerationPayload(prompt, size, model = DEFAULT_IMAGE_MODEL) {
+  if (h3Images.includes(model)) {
+    return { model, prompt, size, ...(size === 'auto' && { area: '1K' }), response_format: 'b64_json' };
+  }
   return {
     model,
     prompt,
@@ -73,8 +80,13 @@ function createImageEditFormData(prompt, size, images, model = DEFAULT_IMAGE_MOD
   formData.append("model", model);
   formData.append("prompt", prompt);
   formData.append("size", size);
-  formData.append("stream", "true");
-  formData.append("partial_images", String(IMAGE_PARTIAL_COUNT));
+  if (h3Images.includes(model)) {
+    formData.append('response_format', 'b64_json');
+    if (size === 'auto') formData.append('area', '1K');
+  } else {
+    formData.append("stream", "true");
+    formData.append("partial_images", String(IMAGE_PARTIAL_COUNT));
+  }
 
   images.forEach((image, index) => {
     const blob = new Blob([image.buffer], { type: image.mimetype });

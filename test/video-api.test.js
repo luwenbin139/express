@@ -501,3 +501,82 @@ test('Wasai artifact errors include only the status and gateway code, and save c
   assert.equal(downloads,2);
   assert.equal(upstream.generations().length,1);
 });
+
+const toolCatalog = () => Response.json({data:['MiniMax-H3','MiniMax-H3-Context-IR','MiniMax-H3-Regeneration'].map(id=>({id}))});
+test('H3 Context IR creates a prompt only, durable across restart and never downloads a video',async()=>{
+  const calls=[];
+  const upstream=async (url,opts)=>{
+    calls.push(url);
+    if(url.endsWith('/v1/models'))return toolCatalog();
+    if(url.endsWith('/v2/h3_context_ir')){
+      assert.deepEqual(JSON.parse(opts.body),{model:'MiniMax-H3',content:[{type:'text',text:'水波'}],duration:4,ratio:'16:9'});
+      return Response.json({task_id:'prompt1'});
+    }
+    assert.ok(url.endsWith('/v2/query/video_generation/prompt1'));
+    return Response.json({task:{status:'succeeded',content:{prompt:'日光穿过薄雾。'}}});
+  };
+  const {base,storageDir}=await setup(upstream);
+  const data={model:'MiniMax-H3-Context-IR',prompt:'水波',duration:'4',aspectRatio:'16:9',clientRequestId:crypto.randomUUID()};
+  const body=()=>{const f=new FormData();for(const [k,v] of Object.entries(data))f.set(k,v);return f;};
+  const t=await(await realFetch(base+'/tasks',{method:'POST',body:body()})).json();
+  assert.ok(t.id,t.message);
+  const result=await terminal(base,t.id);
+  assert.equal(result.output,'日光穿过薄雾。');assert.equal(result.videoStorage,undefined);
+  assert.equal((await realFetch(base+'/tasks/'+t.id+'/save',{method:'POST'})).status,409);
+  const restart=await setup(upstream,storageDir);
+  assert.equal((await terminal(restart.base,t.id)).output,result.output);
+  assert.equal((await realFetch(restart.base+'/tasks',{method:'POST',body:body()})).status,200);
+  assert.equal(calls.length,3);
+});
+test('regeneration is a new task linked to a completed H3 source, never overwrites the original',async()=>{
+  const upstream=videoMock({models:toolCatalog});
+  const calls=[];
+  const {base}=await setup(async(url,options)=>{
+    if(url.endsWith('/v2/video_regeneration')){calls.push(JSON.parse(options.body));return Response.json({task_id:'upgrade1'});}
+    return upstream(url,options);
+  });
+  const submit=async id=>{
+    const data=new FormData();data.set('model','MiniMax-H3-Regeneration');data.set('clientRequestId',crypto.randomUUID());data.set('sourceId',id);
+    return realFetch(base+'/tasks',{method:'POST',body:data});
+  };
+  assert.equal((await submit(crypto.randomUUID())).status,400);
+  const first=await post(base);await terminal(base,first.id);
+  const second=await(await submit(first.id)).json();assert.ok(second.id,second.message);
+  const result=await terminal(base,second.id);
+  assert.deepEqual(calls,[{model:'MiniMax-H3',resolution:'2K',source_task_id:'native-task-123'}]);
+  assert.equal(result.resolution,'2K');assert.equal(result.videoStorage,'saved');
+  assert.equal((await terminal(base,first.id)).resolution,'768P');
+  assert.equal((await submit(second.id)).status,400);
+});
+
+test('a regeneration missing from the Videos API can be read via the H3 task API without resubmission', async () => {
+  let creates = 0;
+  const upstream = videoMock({
+    models: toolCatalog,
+    poll: url => {
+      if (url.endsWith('/v1/videos/regen2')) return Response.json({}, {status:404});
+      if (url.endsWith('/v2/query/video_generation/regen2')) return legacyCompleted('https://media.example.com/new.mp4');
+      return completed();
+    },
+  });
+  const {base} = await setup((url, options) => {
+    if (url.endsWith('/v2/video_regeneration')) {
+      creates++;
+      return Response.json({task_id:'regen2'});
+    }
+    return upstream(url, options);
+  });
+  const source = await terminal(base, (await post(base)).id);
+  const body = new FormData();
+  body.set('model', 'MiniMax-H3-Regeneration');
+  body.set('clientRequestId', crypto.randomUUID());
+  body.set('sourceId', source.id);
+  const res = await realFetch(base+'/tasks', {method:'POST',body});
+  const task = await terminal(base,(await res.json()).id);
+  assert.equal(task.videoStorage, 'saved');
+  assert.ok(upstream.calls.some(c=>c.url.endsWith('/v2/query/video_generation/regen2')));
+  const download = upstream.calls.find(c=>c.url==='https://media.example.com/new.mp4');
+  assert.ok(download);
+  assert.equal(download.headers?.Authorization, undefined);
+  assert.equal(creates, 1);
+});

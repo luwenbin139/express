@@ -2,6 +2,7 @@ export type GenerationHistoryEntry = {
   id: string;
   image: string;
   prompt: string;
+  model?: string; // Older IndexedDB entries do not record a model.
   size: string;
   createdAt: number;
 };

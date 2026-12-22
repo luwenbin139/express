@@ -1,6 +1,7 @@
 const express = require('express');
 const multer = require('multer');
-const { audioProfile } = require('./media-models.mjs');
+const { localVoiceError, wave } = require('./local-voices');
+const { localSpeech, audioProfile } = require('./media-models.mjs');
 const { getModelCatalog, resolveModelProvider } = require('./model-catalog');
 const { readErrorBody, safeDiagnostic } = require('./upstream-diagnostics');
 
@@ -87,8 +88,41 @@ async function readAudio(response) {
   return Buffer.concat(chunks);
 }
 
-function createAudioRouter() {
+function createAudioRouter(voices) {
   const router = express.Router();
+  const localRoute = (handler) => async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      await handler(req, res);
+    } catch (error) {
+      const { status, message } = localVoiceError(error);
+      if (!res.destroyed) res.status(status).json({ message });
+    }
+  };
+  router.get(
+    '/voices',
+    localRoute(async (_req, res) => {
+      res.json({ voices: await voices.list(), installed: await voices.installed() });
+    }),
+  );
+  router.delete(
+    '/voices/:id',
+    localRoute(async (req, res) => {
+      await voices.remove(req.params.id);
+      res.sendStatus(204);
+    }),
+  );
+  const saveVoice = localRoute(async (req, res) => {
+    res.status(201).json(await voices.save(req.body, req.file));
+  });
+  const localSpeechRequest = localRoute(async (req, res) => {
+    if (req.file) badInput('请先保存录音，再选择本机音色');
+    const abort = new AbortController();
+    res.once('close', () => abort.abort());
+    const voice = await voices.prepare(req.body.voice);
+    const pcm = await voices.render(voice, req.body.input, abort.signal);
+    if (!res.destroyed) res.type('audio/wav').send(wave(pcm));
+  });
   router.post('/:mode', (req, res) =>
     upload(req, res, async (error) => {
       res.set('Cache-Control', 'no-store');
@@ -97,6 +131,8 @@ function createAudioRouter() {
           .status(error.code === 'LIMIT_FILE_SIZE' ? 413 : 400)
           .json({ message: '只能上传一段不超过 20 MB 的音频' });
       const { mode } = req.params;
+      if (mode === 'voices') return saveVoice(req, res);
+      if (mode === 'speech' && req.body?.model === localSpeech.id) return localSpeechRequest(req, res);
       let key = '';
       const abort = new AbortController();
       res.once('close', () => abort.abort());

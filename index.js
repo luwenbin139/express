@@ -12,6 +12,7 @@ const { MAX_UPLOAD_IMAGES } = require('./image-uploads');
 const { getModelCatalog } = require('./model-catalog');
 const { createEditorModelRouter } = require('./editor-models');
 const { createVideoRouter } = require('./video-api');
+const { createLocalVoices } = require('./local-voices');
 const { createAudioRouter } = require('./audio-api');
 const { attachRealtime } = require('./audio-realtime');
 const workspaces = require('./workspaces.json');
@@ -32,7 +33,7 @@ function requireLocalOrigin(req, res, next) {
   next();
 }
 
-function startLocalServer({ port = Number(process.env.PORT || 3001), videoOptions } = {}) {
+function startLocalServer({ port = Number(process.env.PORT || 3001), videoOptions, voiceOptions } = {}) {
   const app = express();
   app.disable('x-powered-by');
   app.use(requireLocalOrigin);
@@ -50,7 +51,8 @@ function startLocalServer({ port = Number(process.env.PORT || 3001), videoOption
   });
   const video = createVideoRouter(videoOptions);
   app.use('/api/video', video);
-  app.use('/api/audio', createAudioRouter());
+  const voices = createLocalVoices(voiceOptions);
+  app.use('/api/audio', createAudioRouter(voices));
   app.use('/api/editor/models', createEditorModelRouter());
   app.use('/api', createImageRouter());
   app.use(express.static(frontend));
@@ -59,7 +61,7 @@ function startLocalServer({ port = Number(process.env.PORT || 3001), videoOption
   });
 
   const server = app.listen(port, '127.0.0.1', () => video.start());
-  const closeRealtime = attachRealtime(server);
+  const closeRealtime = attachRealtime(server, voices);
   // Upgraded sockets would otherwise keep server.close() waiting for the idle timeout.
   const close = server.close.bind(server);
   server.close = callback => { closeRealtime(); return close(callback); };

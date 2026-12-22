@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { audioProfiles } from '../../media-models.mjs';
+import VoicePicker, { useClones } from './VoicePicker';
+import { audioProfiles, localSpeech } from '../../media-models.mjs';
 import ModelGuide from './ModelGuide';
 import { useModelCatalog } from './useModelCatalog';
 import { makeSrt } from './subtitles.mjs';
@@ -134,15 +135,28 @@ function Output({ result, mode, busy }: { result?: Result; mode: Mode; busy: boo
 
 export default function AudioStudio() {
   const { models, status, modelError, reloadModels } = useModelCatalog('audio');
-  const available = audioProfiles.filter((p) => models.includes(p.id));
+  const available = [...audioProfiles.filter((p) => models.includes(p.id)), localSpeech];
+  const clones = useClones();
   const [active, setActive] = useState<Mode>('speech');
   const mode = available.some((p) => p.mode === active) ? active : (available[0]?.mode as Mode) || active;
   const choices = available.filter((p) => p.mode === mode);
   const [chosen, setChosen] = useState<Partial<Record<Mode, string>>>({});
   const profile = choices.find((p) => p.id === chosen[mode]) || choices[0];
-  const [voice, setVoice] = useState('');
-  const voices = profile?.voices || [];
-  const selectedVoice = voices.find(([id]) => id === voice) || voices[0];
+  const [selected, setSelected] = useState<Record<string, string>>({});
+  const local = profile.id === localSpeech.id;
+  const voices: string[][] = profile.voices || [];
+  const voice = selected[profile.id] || '';
+  const clone = clones.list.find((v) => v.id === voice);
+  const selectedVoice = clone
+    ? [clone.id, clone.name]
+    : voices.find(([id]) => id === voice) || (mode === 'speech' && !local ? voices[0] : ['', '']);
+  function selectVoice(id: string) {
+    const useLocal = mode === 'speech' && Boolean(id) && !voices.some(([value]) => value === id);
+    const target = useLocal ? localSpeech.id : profile.id;
+    if (useLocal) setChosen((prev) => ({ ...prev, speech: target }));
+    setSelected((prev) => ({ ...prev, [target]: id }));
+    setError('');
+  }
   const [script, setScript] = useState('');
   const [question, setQuestion] = useState('');
   const [file, setFile] = useState<File>();
@@ -154,7 +168,8 @@ export default function AudioStudio() {
   const request = useRef<AbortController | null>(null);
   const input = mode === 'speech' ? script : question;
   const needsFile = mode === 'transcribe' || mode === 'chat';
-  const valid = profile && (!needsFile || file) && (mode === 'transcribe' || input.trim());
+  const valid =
+    profile && (!local || clone) && (!needsFile || file) && (mode === 'transcribe' || input.trim());
   useEffect(() => {
     const previous = document.title;
     document.title = '语音工作台 · AI Studio';
@@ -207,6 +222,7 @@ export default function AudioStudio() {
       if (mode === 'speech') {
         result.audio = await response.blob();
         result.label = selectedVoice[1];
+        if (local) result.model = 'ZipVoice · 本机克隆';
         result.text = input.trim();
       } else {
         const data = await response.json();
@@ -219,7 +235,9 @@ export default function AudioStudio() {
       const detail =
         reason instanceof Error && !(reason instanceof TypeError)
           ? reason.message
-          : '请求中断，请先核对使用日志，避免重复付费。';
+          : local
+            ? '配音中断，请检查本机服务。'
+            : '请求中断，请先核对使用日志，避免重复付费。';
       setError(detail + (trace ? ' · 请求编号 ' + trace : ''));
     } finally {
       request.current = null;
@@ -241,7 +259,9 @@ export default function AudioStudio() {
           }}
         >
           {choices.map((p) => (
-            <option key={p.id}>{p.id}</option>
+            <option key={p.id} value={p.id}>
+              {p.id === localSpeech.id ? 'ZipVoice · 本机克隆' : p.id}
+            </option>
           ))}
         </select>
       </label>
@@ -252,7 +272,9 @@ export default function AudioStudio() {
     <main className="voice-studio">
       <header className="voice-head">
         <h1>语音工作台</h1>
-        <span>{status === 'loading' ? '正在加载模型…' : available.length + ' 个语音模型'}</span>
+        <span>
+          {status === 'loading' ? '正在加载模型…' : available.length - 1 + ' 个网关模型 · 1 个本机模型'}
+        </span>
       </header>
       <div className="voice-modes" role="group" aria-label="语音功能">
         {(Object.keys(modes) as Mode[]).map((key) => {
@@ -275,35 +297,57 @@ export default function AudioStudio() {
       </div>
       {modelError && (
         <div role="alert" className="voice-error">
-          {modelError} <button onClick={reloadModels}>重新加载</button>
+          {modelError}。仍可使用本机声音克隆。 <button onClick={reloadModels}>重新加载</button>
         </div>
       )}
       {profile && (
         <div className="voice-grid">
           {mode === 'realtime' ? (
-            <RealtimeSession key={profile.id} model={profile.id} rate={profile.sampleRate!}>
-              {modelField}
+            <RealtimeSession
+              key={profile.id}
+              model={profile.id}
+              rate={profile.sampleRate!}
+              voice={selectedVoice[0]}
+              cloned={Boolean(clone)}
+            >
+              {(connected) => (
+                <>
+                  {modelField}
+                  <VoicePicker
+                    realtime
+                    local={false}
+                    clones={clones}
+                    presets={voices}
+                    selected={selectedVoice[0]}
+                    onChange={selectVoice}
+                    disabled={connected}
+                  />
+                </>
+              )}
             </RealtimeSession>
           ) : (
             <>
-              <form className="voice-panel" onSubmit={submit}>
+              <form
+                className="voice-panel"
+                onSubmit={submit}
+                onFocus={() => {
+                  // A late catalog response must not switch an in-progress local script to a paid model.
+                  if (local && chosen.speech !== localSpeech.id)
+                    setChosen((prev) => ({ ...prev, speech: localSpeech.id }));
+                }}
+              >
                 <h2>{modes[mode][0]}</h2>
                 {modelField}
                 {mode === 'speech' ? (
-                  <label>
-                    音色
-                    <select
-                      value={selectedVoice[0]}
-                      disabled={busy}
-                      onChange={(e) => setVoice(e.target.value)}
-                    >
-                      {voices.map(([id, label]) => (
-                        <option key={id} value={id}>
-                          {label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                  <VoicePicker
+                    key={profile.id}
+                    local={local}
+                    clones={clones}
+                    presets={voices}
+                    selected={selectedVoice[0]}
+                    onChange={selectVoice}
+                    disabled={busy}
+                  />
                 ) : (
                   <>
                     <label className="voice-upload">
@@ -359,7 +403,9 @@ export default function AudioStudio() {
                 <button type="submit" className="voice-primary" disabled={!valid || busy}>
                   {busy ? '正在处理…' : modes[mode][1]}
                 </button>
-                <small>提交后由所选模型处理，按网关用量计费。</small>
+                <small>
+                  {local ? '使用选中的本机音色朗读，无网关费用。' : '提交后由所选模型处理，按网关用量计费。'}
+                </small>
               </form>
               <Output mode={mode} busy={busy} result={results[mode]} key={mode + String(busy)} />
             </>

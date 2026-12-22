@@ -1,4 +1,4 @@
-import { audioProfile, h3Images, promptModel, upscaleModel } from '../../media-models.mjs';
+import { localSpeech, audioProfile, h3Images, promptModel, upscaleModel } from '../../media-models.mjs';
 import { videoProfile } from '../../video-models.mjs';
 
 // These are usage suggestions for this workspace. Availability still comes from the gateway.
@@ -38,6 +38,10 @@ const guides = new Map([
   [promptModel, ['H3 提示词优化', '根据画面描述和可选首帧补充镜头、动作与声音提示词。预览后可手动应用。']],
   [upscaleModel, ['H3 视频再生成', '用近 7 天内的标准版 H3 768P 成片生成 2K 视频。需原账号开通权限。']],
 
+  [
+    localSpeech.id,
+    ['ZipVoice · 本机声音克隆', '用你提供的录音和对应原文朗读中英文台词。录音和文字均在本机处理。'],
+  ],
   [
     'speech-2.8-turbo',
     ['MiniMax Speech 2.8 Turbo', '适合快速试听文案和节奏。用逗号和句号安排停顿，再调整音色。'],
@@ -87,7 +91,8 @@ export function modelGuide(id, context = 'image') {
       : '网关提供的图片生成模型。参考图和局部修改能力取决于当前渠道。',
   ];
   let specs = '';
-  if (video)
+  if (id === localSpeech.id) specs = '本机合成 · 24 kHz WAV · 不消耗网关额度';
+  else if (video)
     specs = [
       video.minDuration + '–' + video.maxDuration + ' 秒',
       video.resolutions.join(' / '),

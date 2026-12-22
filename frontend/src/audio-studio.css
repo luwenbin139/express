@@ -44,3 +44,31 @@
   .voice-modes { display: grid; grid-template-columns: 1fr 1fr; font-size: 14px; }
   .voice-modes button { padding: 10px 2px; }
 }
+
+.voice-picker { display: grid; gap: 9px; min-width: 0; grid-template-columns: minmax(0,1fr); }
+.voice-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 14px; }
+.voice-row small { display: inline; margin-left: 3px; }
+.voice-panel .voice-link { padding: 4px 2px; background: transparent; color: var(--violet); font-weight: 700; cursor: pointer; font-size: 14px; }
+.voice-link.danger { color: #a44432; font-size: 13px; }
+.voice-picker input, .clone-dialog input:not([type=checkbox],[type=file]) { width: 100%; min-width: 0; padding: 10px 13px; border: 1px solid var(--line); border-radius: 8px; font-size: 15px; font-weight: 400; background: #fafbf9; color: var(--ink); }
+.voice-picker select { min-width: 0; text-overflow: ellipsis; }
+.clone-dialog { border: none; width: min(510px, 94vw); border-radius: 18px; padding: 0; max-height: 92dvh; color: var(--ink); box-shadow: var(--shadow); }
+.clone-dialog::backdrop { background: rgb(13 34 29 / 45%); }
+.clone-dialog .voice-panel { gap: 14px; padding: clamp(18px, 3vw, 28px); }
+.clone-dialog button { cursor: pointer; font-weight: 700; border-radius: 9px; }
+.clone-dialog button:disabled { opacity: .55; cursor: not-allowed; }
+.clone-dialog :focus-visible, .voice-picker input:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
+.clone-dialog textarea { min-height: 96px; }
+.clone-source { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+.clone-source button, .clone-source .voice-upload { padding: 13px 6px; border-radius: 10px; font-size: 14px; overflow:hidden; }
+.clone-source button:not(.is-live) { background: #e8f2ee; color: var(--violet); }
+.clone-source .is-live { color: white; }
+.clone-dialog .clone-consent { display:flex; align-items:flex-start; font-weight:500; line-height:1.6; }
+.clone-consent input { width: 16px; height: 16px; flex: none; margin: 3px 0 0; accent-color: var(--violet); }
+.voice-matches { display: flex; gap: 6px; flex-wrap: wrap; }
+.voice-matches button { padding: 7px 10px; font-size: 13px; font-weight: 500; text-align: left; overflow-wrap: anywhere; }
+@media (max-width: 520px) {
+  .voice-head { flex-wrap: wrap; gap: 4px 12px; }
+  .voice-head span { font-size: 13px; }
+  .clone-dialog .voice-panel { gap: 12px; }
+}

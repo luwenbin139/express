@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
-type Stage = 'idle' | 'connecting' | 'ready' | 'opening' | 'recording' | 'waiting' | 'playing';
+type Stage =
+  'idle' | 'connecting' | 'ready' | 'opening' | 'recording' | 'waiting' | 'synthesizing' | 'playing';
 const labels: Record<Stage, string> = {
   idle: '连接会话',
   connecting: '正在连接…',
@@ -9,6 +10,7 @@ const labels: Record<Stage, string> = {
   opening: '等待麦克风权限…',
   recording: '结束并发送',
   waiting: '等待回答…',
+  synthesizing: '正在用克隆声音合成…',
   playing: '正在播放…',
 };
 
@@ -52,11 +54,15 @@ function play(session: Session, data: ArrayBuffer) {
 export default function RealtimeSession({
   model,
   rate,
+  voice,
+  cloned,
   children,
 }: {
   model: string;
   rate: number;
-  children: ReactNode;
+  voice: string;
+  cloned: boolean;
+  children: (connected: boolean) => ReactNode;
 }) {
   const current = useRef<Session | null>(null);
   const [stage, setStage] = useState<Stage>('idle');
@@ -104,6 +110,7 @@ export default function RealtimeSession({
       const url = new URL('/api/audio/realtime', location.href);
       url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
       url.searchParams.set('model', model);
+      if (voice) url.searchParams.set(cloned ? 'clone' : 'voice', voice);
       const socket = new WebSocket(url);
       session.socket = socket;
       socket.binaryType = 'arraybuffer';
@@ -127,6 +134,7 @@ export default function RealtimeSession({
             setAnswers([]);
             setStage('ready');
           }
+          if (message.type === 'synthesizing') setStage('synthesizing');
           if (message.type === 'text')
             setAnswers((prev) => [...prev.slice(0, -1), (prev.at(-1) || '') + message.text]);
           if (message.type === 'done') {
@@ -216,7 +224,7 @@ export default function RealtimeSession({
     <>
       <section className="voice-panel">
         <h2>实时对话</h2>
-        {children}
+        {children(stage !== 'idle')}
         <p>连接后点击“开始说话”才会打开麦克风并实时发送声音。每轮最多 60 秒，结束后自动播放回答。</p>
         {error && (
           <div className="voice-error" role="alert">

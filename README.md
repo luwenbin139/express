@@ -1,6 +1,6 @@
 # AI Image Studio
 
-本机运行的图片、视频和语音工作台。Express 从同一个端口提供 React 页面、API 和实时语音连接。浏览器里的图片工具可以独立使用。调用模型时会将输入发往配置的网关，可能产生费用。
+本机运行的图片、视频和语音工作台。Express 从同一个端口提供 React 页面、API 和实时语音连接。浏览器里的图片工具可以独立使用。本机声音克隆和克隆配音在本地运行。使用网关模型时会将相应输入发往配置的网关，可能产生费用。
 
 ## 本地启动
 
@@ -147,7 +147,7 @@ npm test           # 自动构建前端，运行全部测试；使用模拟上�
 - `model-catalog.js` 负责网关配置、查询模型目录及按功能筛选。
 - `image-api.js`、`image-request.js`、`image-uploads.js`、`image-stream.js`：图片路由、模型与请求校验、上传和流式响应。
 - `editor-models.js` 管理图片编辑所需的本地模型。
-- `media-models.mjs` 维护 H3 图片、视频辅助工具、语音模型和音色选项。
+- `media-models.mjs` 维护 H3 图片、视频辅助工具、语音模型和音色配置。各模型可搜索的预设音色保存在 `voice-catalog.mjs`。
 - `audio-api.js` 处理配音、转写和音频问答，`audio-realtime.js` 转发实时语音会话。
 - `video-models.mjs` 为模型目录、表单和服务端校验提供共用的型号及参数配置。
 - `video-api.js` 管理视频任务，`video-protocols.js` 适配上游的创建与查询协议，`video-artifacts.js` 保存成片。
@@ -193,15 +193,38 @@ npm test           # 自动构建前端，运行全部测试；使用模拟上�
 
 ## 语音工作台 `/audio`
 
-通过 `GET /api/models?type=audio` 加载语音模型。提交前服务端会再次校验模型权限和用途，密钥仅在服务端使用。音频和文字结果保留在当前页面，请在刷新或离开前下载。网络中断不会自动重发，遇到异常请先用请求编号核对网关日志。
+通过 `GET /api/models?type=audio` 加载已授权的网关语音模型。调用网关前服务端会再次校验模型权限和用途，密钥仅在服务端使用。工作台单独提供本机 ZipVoice，模型文件就绪后离线也能配音。音频和文字结果保留在当前页面，请在刷新或离开前下载。网络中断不会自动重发，遇到异常请先用请求编号核对网关日志。
 
 | 功能 | 模型 | 操作 |
 | --- | --- | --- |
 | 文字配音 | `speech-2.8-turbo`、`speech-2.8-hd`、`stepaudio-2.5-tts`、`qwen-audio-3.0-tts-plus` | 选择音色，输入最多 1000 字，生成后可试听和下载 |
+| 本机克隆配音 | `zipvoice-local` | 用自己的音色朗读中英文台词，最多 1000 字，可下载 24 kHz 单声道 WAV |
 | 语音转写 | `stepaudio-2.5-asr`、`qwen-audio-3.0-asr-flash` | 复制、下载 TXT 或导出 SRT。若模型没有时间戳，按录音时长和句长估算并提示校对 |
 | 音频问答 | `stepaudio-2.5-chat` | 上传录音并输入最多 1000 字的问题，可下载回答 |
 | 实时对话 | `stepaudio-2.5-realtime`、`qwen-audio-3.0-realtime-plus` | 手动连接后点击开始说话，再点击结束并发送，可连续对话 |
 
-普通请求使用 `multipart/form-data`。配音向 `POST /api/audio/speech` 提交 `model`、`voice` 和 `input`。转写向 `POST /api/audio/transcribe` 提交 `model` 和 `file`，问答向 `POST /api/audio/chat` 额外提交问题 `input`。输入文件限单个 WAV 或 MP3，最大 20 MB。三个接口分别使用上游 `/v1/audio/speech`、`/v1/audio/transcriptions`、`/v1/chat/completions`。
+网关配音可按名称、语言、风格或音色 ID 搜索。MiniMax 两个版本共用 327 个预设，StepAudio 有 66 个，千问有 599 个（含 597 个基础音色）。这些是厂商目录中的候选项，实际可用性取决于当前网关和账号。
+
+网关普通请求使用 `multipart/form-data`。配音向 `POST /api/audio/speech` 提交 `model`、`voice` 和 `input`。转写向 `POST /api/audio/transcribe` 提交 `model` 和 `file`，问答向 `POST /api/audio/chat` 额外提交问题 `input`。输入文件限单个 WAV 或 MP3，最大 20 MB。三个接口分别使用上游 `/v1/audio/speech`、`/v1/audio/transcriptions`、`/v1/chat/completions`。
 
 实时对话需要支持 AudioWorklet 的浏览器。使用同源 WebSocket `/api/audio/realtime?model=…` 连接服务端，再由服务端连接上游 `/v1/realtime`。开始说话后才请求麦克风权限，录音时实时上传单声道 PCM，每轮最多 60 秒。回复以 24 kHz 播放，同时显示文字。空闲两分钟、切换模型或离开页面均会断开连接。
+
+### 克隆声音
+
+1. 进入「文字配音」或「实时对话」，点击「＋ 克隆声音」。仅使用自己的声音或已取得说话人授权的录音。
+2. 填写音色名称，用麦克风录制 3～15 秒单人朗读，或选择浏览器能解码的 WAV、MP3、M4A 文件（最多 10 MB）。麦克风录音 14 秒自动停止。建议在安静环境下用自然语速朗读示例稿。
+3. 试听录音并核对原文，确保文字和实际说话内容一致。确认授权后点击「保存并使用音色」。可保存多个音色，在音色下拉框中选择和删除。
+4. 文字配音选中克隆音色后自动切换为 ZipVoice。实时对话可在连接前选择「回复音色」并点击「试听克隆」。连接后更换音色需要先断开。
+
+本机运行 [ZipVoice](https://k2-fsa.github.io/sherpa/onnx/tts/zipvoice.html)，每次根据参考录音和原文合成，无需单独训练。首次保存音色会从 GitHub 下载模型和声码器（合计约 156 MiB），校验 SHA-256 后使用系统的 `tar` 解包，缓存在 `.cache/voice-models/`。可用 `npm run voice:prepare` 提前准备。本机同时合成一段语音，克隆配音和试听均不调用网关。
+
+参考录音和原文保存在本机项目的 `output/voices/`，不要公开或分享这个目录。同一台机器上能打开此服务的用户可使用已保存音色。删除音色会同时删除保存的录音和原文，已下载的配音文件保留。
+
+实时对话仍会将当轮麦克风输入发给所选网关模型，按网关用量计费。选用克隆音色后，工作台等待文字回复完成，再由本机 ZipVoice 朗读，通常多等几秒。千问请求文字回复，StepAudio 仍请求文字和音频，只播放本机合成结果。若上游未返回可朗读的文字，工作台提示错误并结束会话。
+
+### 本机音色接口
+
+- `GET /api/audio/voices` 返回模型准备状态及音色编号、名称、时长。
+- `POST /api/audio/voices` 使用表单字段 `name`、`transcript`、`consent=yes` 和 `file`。浏览器解码并转换录音后，以 `application/octet-stream` 发送 24 kHz 单声道 PCM16 小端数据。
+- `DELETE /api/audio/voices/:id` 删除本机音色。配音沿用 `POST /api/audio/speech`，传入 `model=zipvoice-local`、`voice=<音色编号>` 和 `input`。
+- 实时连接可追加 `voice=<模型预设音色 ID>` 或 `clone=<本机音色编号>`，不传时使用模型默认音色。本机音色编号、参考录音和录音原文均不转发给网关。
